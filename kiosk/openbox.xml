@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<openbox_config xmlns="http://openbox.org/3.4/rc">
+  <!-- Keys grabbed here never reach Chromium -->
+  <keyboard>
+    <keybind key="C-w"><action name="Execute"><command>true</command></action></keybind>
+    <keybind key="C-S-w"><action name="Execute"><command>true</command></action></keybind>
+    <keybind key="C-F4"><action name="Execute"><command>true</command></action></keybind>
+    <keybind key="A-F4"><action name="Execute"><command>true</command></action></keybind>
+    <keybind key="C-q"><action name="Execute"><command>true</command></action></keybind>
+    <keybind key="C-S-q"><action name="Execute"><command>true</command></action></keybind>
+    <keybind key="C-t"><action name="Execute"><command>true</command></action></keybind>
+    <keybind key="C-S-t"><action name="Execute"><command>true</command></action></keybind>
+    <keybind key="C-n"><action name="Execute"><command>true</command></action></keybind>
+    <keybind key="C-S-n"><action name="Execute"><command>true</command></action></keybind>
+    <keybind key="C-o"><action name="Execute"><command>true</command></action></keybind>
+    <keybind key="C-h"><action name="Execute"><command>true</command></action></keybind>
+    <keybind key="F11"><action name="Execute"><command>true</command></action></keybind>
+    <keybind key="A-Home"><action name="Execute"><command>true</command></action></keybind>
+  </keyboard>
+  <mouse>
+    <context name="Client">
+      <mousebind button="Left" action="Press"><action name="Focus"/><action name="Raise"/></mousebind>
+    </context>
+  </mouse>
+  <applications>
+    <application class="*" type="normal">
+      <decor>no</decor>
+      <fullscreen>yes</fullscreen>
+    </application>
+  </applications>
+</openbox_config>

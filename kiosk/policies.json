@@ -1,0 +1,11 @@
+{
+  "URLBlocklist": ["*"],
+  "URLAllowlist": ["web.whatsapp.com", "whatsapp.com", "whatsapp.net"],
+  "DeveloperToolsAvailability": 2,
+  "DownloadRestrictions": 0,
+  "DownloadDirectory": "/home/kiosk/downloads",
+  "PromptForDownloadLocation": false,
+  "IncognitoModeAvailability": 1,
+  "BrowserAddPersonEnabled": false,
+  "PasswordManagerEnabled": false
+}

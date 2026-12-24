@@ -1,0 +1,8 @@
+FROM docker.io/library/debian:trixie-slim
+RUN apt-get update && apt-get install -y --no-install-recommends novnc websockify
+RUN rm -rf /var/lib/apt/lists/* \
+ && install -d -o 1000 -g 1000 -m 700 /usr/share/novnc/downloads
+COPY index.html /usr/share/novnc/poc.html
+# Same UID as the kiosk user, to read its downloads
+USER 1000:1000
+CMD ["websockify", "--web=/usr/share/novnc", "0.0.0.0:6080", "127.0.0.1:5900"]

@@ -1,0 +1,15 @@
+FROM docker.io/library/debian:trixie-slim
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      chromium tigervnc-standalone-server openbox ca-certificates \
+      fonts-dejavu-core fonts-noto-color-emoji
+RUN rm -rf /var/lib/apt/lists/* \
+ && useradd -m -u 1000 kiosk \
+ && install -d -o kiosk -g kiosk -m 700 /home/kiosk/profile \
+ && install -d -o kiosk -g kiosk -m 700 /home/kiosk/downloads \
+ && install -d -m 1777 /tmp/.X11-unix
+COPY policies.json /etc/chromium/policies/managed/kiosk.json
+COPY openbox.xml /etc/kiosk-openbox.xml
+COPY tabguard /opt/tabguard
+COPY --chmod=755 entrypoint.sh /entrypoint.sh
+USER kiosk
+ENTRYPOINT ["/entrypoint.sh"]
