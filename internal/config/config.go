@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"net"
+	"net/mail"
 	"net/url"
 	"os"
 	"strconv"
@@ -19,6 +20,8 @@ const (
 	defaultSessionTTL        = 8 * time.Hour
 	defaultOIDCIssuer        = "https://accounts.google.com"
 	defaultOIDCScopes        = "openid,email,profile"
+	defaultGroupCacheTTL     = time.Minute
+	defaultRecheckInterval   = time.Minute
 )
 
 type Config struct {
@@ -31,6 +34,7 @@ type Config struct {
 	VNCMaxDuration    time.Duration
 	SessionTTL        time.Duration
 	OIDC              OIDCConfig
+	Google            GoogleConfig
 }
 
 type OIDCConfig struct {
@@ -40,6 +44,14 @@ type OIDCConfig struct {
 	RedirectURL  string
 	Scopes       []string
 	HostedDomain string
+}
+
+type GoogleConfig struct {
+	Groups          []string
+	AdminSubject    string
+	CredentialsFile string
+	GroupCacheTTL   time.Duration
+	RecheckInterval time.Duration
 }
 
 func Load() (Config, error) {
@@ -70,6 +82,27 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
+	groups, err := groupListEnv("WA_SHARE_GOOGLE_GROUPS")
+	if err != nil {
+		return Config{}, err
+	}
+	adminSubject, err := requiredEmailEnv("WA_SHARE_GOOGLE_ADMIN_SUBJECT")
+	if err != nil {
+		return Config{}, err
+	}
+	credentialsFile, err := requiredEnv("WA_SHARE_GOOGLE_CREDENTIALS_FILE")
+	if err != nil {
+		return Config{}, err
+	}
+	groupCacheTTL, err := durationEnv("WA_SHARE_GOOGLE_GROUP_CACHE_TTL", defaultGroupCacheTTL)
+	if err != nil {
+		return Config{}, err
+	}
+	recheckInterval, err := durationEnv("WA_SHARE_GOOGLE_RECHECK_INTERVAL", defaultRecheckInterval)
+	if err != nil {
+		return Config{}, err
+	}
+
 	redirectURL := strings.TrimSuffix(publicURL.String(), "/") + "/auth/callback"
 
 	return Config{
@@ -88,6 +121,13 @@ func Load() (Config, error) {
 			RedirectURL:  redirectURL,
 			Scopes:       scopesEnv(),
 			HostedDomain: strings.ToLower(env("WA_SHARE_OIDC_HOSTED_DOMAIN", "")),
+		},
+		Google: GoogleConfig{
+			Groups:          groups,
+			AdminSubject:    adminSubject,
+			CredentialsFile: credentialsFile,
+			GroupCacheTTL:   groupCacheTTL,
+			RecheckInterval: recheckInterval,
 		},
 	}, nil
 }
@@ -178,6 +218,64 @@ func requiredEnv(name string) (string, error) {
 	value := strings.TrimSpace(os.Getenv(name))
 	if value == "" {
 		return "", fmt.Errorf("%s is required", name)
+	}
+	return value, nil
+}
+
+func requiredEmailEnv(name string) (string, error) {
+	value, err := requiredEnv(name)
+	if err != nil {
+		return "", err
+	}
+	normalized, err := normalizeEmail(value)
+	if err != nil {
+		return "", fmt.Errorf("%s is not a valid email address: %w", name, err)
+	}
+	return normalized, nil
+}
+
+func groupListEnv(name string) ([]string, error) {
+	raw, err := requiredEnv(name)
+	if err != nil {
+		return nil, err
+	}
+	var groups []string
+	seen := make(map[string]struct{})
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			return nil, fmt.Errorf("%s contains an empty group address", name)
+		}
+		group, err := normalizeEmail(part)
+		if err != nil {
+			return nil, fmt.Errorf("%s contains an invalid group address %q: %w", name, part, err)
+		}
+		if _, ok := seen[group]; ok {
+			continue
+		}
+		seen[group] = struct{}{}
+		groups = append(groups, group)
+	}
+	if len(groups) == 0 {
+		return nil, fmt.Errorf("%s is required", name)
+	}
+	return groups, nil
+}
+
+func normalizeEmail(value string) (string, error) {
+	value = strings.ToLower(strings.TrimSpace(value))
+	if value == "" {
+		return "", fmt.Errorf("empty email address")
+	}
+	address, err := mail.ParseAddress(value)
+	if err != nil {
+		return "", fmt.Errorf("invalid email address")
+	}
+	if address.Address != value {
+		return "", fmt.Errorf("email address must not contain a display name")
+	}
+	if !strings.Contains(value, "@") {
+		return "", fmt.Errorf("invalid email address")
 	}
 	return value, nil
 }

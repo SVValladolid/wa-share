@@ -15,6 +15,14 @@ type sessionStore struct {
 	sessions map[string]Session
 }
 
+// SessionRef pairs a server-side session with its opaque session ID so
+// internal callers can revalidate and invalidate it. The ID must never be
+// logged or placed in an application URL.
+type SessionRef struct {
+	ID      string
+	Session Session
+}
+
 func newSessionStore() *sessionStore {
 	return &sessionStore{sessions: make(map[string]Session)}
 }
@@ -45,6 +53,27 @@ func (s *sessionStore) get(id string) (Session, bool) {
 	return session, true
 }
 
+func (s *sessionStore) delete(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.sessions, id)
+}
+
+func (s *sessionStore) list() []SessionRef {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	refs := make([]SessionRef, 0, len(s.sessions))
+	for id, session := range s.sessions {
+		if !now.Before(session.Expires) {
+			delete(s.sessions, id)
+			continue
+		}
+		refs = append(refs, SessionRef{ID: id, Session: session})
+	}
+	return refs
+}
+
 // StartSession stores a new server-side session and sets its cookie.
 //
 // TODO(extension): support revocation, logout, session persistence across
@@ -60,15 +89,44 @@ func (s *Service) StartSession(w http.ResponseWriter, identity Identity) {
 }
 
 func (s *Service) CurrentSession(r *http.Request) (Session, bool) {
+	_, session, ok := s.CurrentSessionWithID(r)
+	return session, ok
+}
+
+// CurrentSessionWithID returns the opaque session ID along with the session.
+// The ID is for server-side bookkeeping only.
+func (s *Service) CurrentSessionWithID(r *http.Request) (string, Session, bool) {
 	cookie, err := r.Cookie(sessionCookieName)
 	if err != nil || cookie.Value == "" {
-		return Session{}, false
+		return "", Session{}, false
 	}
 	session, ok := s.sessions.get(cookie.Value)
 	if !ok {
+		return "", Session{}, false
+	}
+	return cookie.Value, session, true
+}
+
+// InvalidateSession removes a server-side session. The browser cookie may
+// remain until the next request, which will find no session and fail closed.
+func (s *Service) InvalidateSession(id string) {
+	if id == "" {
+		return
+	}
+	s.sessions.delete(id)
+}
+
+// SessionByID returns an unexpired session by its opaque ID.
+func (s *Service) SessionByID(id string) (Session, bool) {
+	if id == "" {
 		return Session{}, false
 	}
-	return session, true
+	return s.sessions.get(id)
+}
+
+// ListSessions returns unexpired sessions and prunes expired entries.
+func (s *Service) ListSessions() []SessionRef {
+	return s.sessions.list()
 }
 
 // TODO(extension): add logout and remove the server-side session before

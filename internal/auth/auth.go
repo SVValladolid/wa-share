@@ -51,3 +51,20 @@ func IdentityFromContext(ctx context.Context) (Identity, bool) {
 func IdentityFromRequest(r *http.Request) (Identity, bool) {
 	return IdentityFromContext(r.Context())
 }
+
+// sessionIDKey carries the opaque server-side session ID to handlers that
+// must associate an active connection with its session.
+type sessionIDKey struct{}
+
+func WithSessionID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, sessionIDKey{}, id)
+}
+
+func SessionIDFromContext(ctx context.Context) (string, bool) {
+	id, ok := ctx.Value(sessionIDKey{}).(string)
+	return id, ok && id != ""
+}
+
+func SessionIDFromRequest(r *http.Request) (string, bool) {
+	return SessionIDFromContext(r.Context())
+}
