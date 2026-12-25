@@ -77,7 +77,7 @@ The application reads these variables from the environment:
 | `WA_SHARE_VNC_CONNECT_TIMEOUT` | `5s` | TCP connect timeout |
 | `WA_SHARE_VNC_MAX_DURATION` | `30m` | Maximum duration of one WebSocket lease |
 | `WA_SHARE_SESSION_TTL` | `8h` | In-memory session lifetime |
-| `WA_SHARE_OIDC_ISSUER` | `https://accounts.google.com` | Any OIDC issuer can be configured |
+| `WA_SHARE_OIDC_ISSUER` | `https://accounts.google.com` | Google issuer; direct Google Workspace is the only supported authentication path |
 | `WA_SHARE_OIDC_CLIENT_ID` | required | OIDC client ID |
 | `WA_SHARE_OIDC_CLIENT_SECRET` | required | OIDC client secret |
 | `WA_SHARE_OIDC_SCOPES` | `openid,email,profile` | Comma-separated |

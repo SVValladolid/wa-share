@@ -55,9 +55,10 @@ directories are owned by the rootless service user.
 5. Only an authorized identity gets a server-side session and an `HttpOnly`
    session cookie.
 
-The OIDC client is provider-agnostic. The default issuer is Google. The full
-flow and the alternatives for checking group membership are described in
-[OIDC authentication and authorization](oidc.md).
+The OIDC client has generic configuration wiring, but direct Google Workspace
+authentication and authorization is the only supported path; that wiring is not
+a supported broker path. The full flow and the group-lookup methods are
+described in [OIDC authentication and authorization](oidc.md).
 
 ### Protected requests
 
