@@ -1,0 +1,6 @@
+{
+  "autoconnect": true,
+  "reconnect": false,
+  "path": "/websockify",
+  "resize": "scale"
+}

@@ -1,0 +1,22 @@
+FROM docker.io/library/golang:1.26-trixie AS build
+
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/wa-share ./cmd/wa-share
+
+FROM docker.io/library/debian:trixie-slim
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
+ && groupadd --gid 1000 wa-share \
+ && useradd --system --uid 1000 --gid 1000 --home-dir /nonexistent --shell /usr/sbin/nologin wa-share \
+ && install -d -o 1000 -g 1000 -m 700 /data/downloads
+
+COPY --from=build /out/wa-share /usr/local/bin/wa-share
+
+USER 1000:1000
+EXPOSE 8080
+ENTRYPOINT ["/usr/local/bin/wa-share"]

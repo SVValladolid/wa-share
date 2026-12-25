@@ -2,7 +2,6 @@ package server
 
 import (
 	"io/fs"
-	"log"
 	"mime"
 	"net/http"
 	"net/url"
@@ -15,6 +14,10 @@ type File struct {
 	Name, Href string
 	Size       int64
 	Modified   time.Time
+}
+
+type downloadsData struct {
+	Files []File
 }
 
 func (s *Server) list(w http.ResponseWriter, r *http.Request) {
@@ -37,10 +40,7 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 	slices.SortFunc(files, func(a, b File) int {
 		return b.Modified.Compare(a.Modified) // newest first
 	})
-	w.Header().Set("Cache-Control", "no-store")
-	if err := downloadsTmpl.Execute(w, files); err != nil {
-		log.Print(err)
-	}
+	s.render(w, r, http.StatusOK, "downloads.html", downloadsData{Files: files})
 }
 
 func (s *Server) download(w http.ResponseWriter, r *http.Request) {
@@ -59,5 +59,6 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition",
 		mime.FormatMediaType("attachment", map[string]string{"filename": name}))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "no-store")
 	http.ServeContent(w, r, name, info.ModTime(), f)
 }

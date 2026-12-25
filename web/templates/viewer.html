@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shared WhatsApp</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body { height: 100%; margin: 0; }
+  body { display: flex; flex-direction: column; background: #17191c; color: #eef1f5; font: 15px system-ui, sans-serif; }
+  header { display: flex; align-items: center; gap: 16px; padding: 10px 16px; background: #22262b; }
+  header a { color: #9ecbff; text-decoration: none; }
+  .spacer { flex: 1; }
+  iframe { flex: 1; width: 100%; min-height: 0; border: 0; background: #000; }
+  .status { flex: 1; display: grid; place-content: center; gap: 8px; padding: 32px; text-align: center; }
+  .status h1 { margin: 0; font-size: 1.6rem; }
+  .status p { margin: 0; color: #b8c0ca; }
+  .status a { color: #9ecbff; }
+</style>
+</head>
+<body>
+<header>
+  <span>Shared WhatsApp</span>
+  <span class="spacer"></span>
+  <a href="{{.DownloadsURL}}">Downloads</a>
+</header>
+{{if .Busy}}
+<main class="status">
+  {{if .Mine}}
+  <h1>You are currently working in the shared session.</h1>
+  <p>Only one person can use the WhatsApp session at a time.</p>
+  {{else}}
+  <h1>{{.Holder}} is currently working.</h1>
+  <p>Only one person can use the WhatsApp session at a time.</p>
+  {{end}}
+  <p><a href="/">Refresh</a> once the current session has finished.</p>
+  <p><a href="{{.DownloadsURL}}">Open downloads</a></p>
+</main>
+{{else}}
+<iframe src="/novnc/vnc.html"
+  title="Shared WhatsApp session"
+  allow="clipboard-read; clipboard-write; fullscreen"
+  allowfullscreen></iframe>
+{{end}}
+</body>
+</html>
