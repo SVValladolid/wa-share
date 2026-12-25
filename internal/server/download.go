@@ -1,0 +1,63 @@
+package server
+
+import (
+	"io/fs"
+	"log"
+	"mime"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+)
+
+type File struct {
+	Name, Href string
+	Size       int64
+	Modified   time.Time
+}
+
+func (s *Server) list(w http.ResponseWriter, r *http.Request) {
+	entries, err := fs.ReadDir(s.downloads.FS(), ".")
+	if err != nil {
+		http.Error(w, "cannot read downloads", http.StatusInternalServerError)
+		return
+	}
+	var files []File
+	for _, e := range entries {
+		info, err := e.Info()
+		n := e.Name()
+		if err != nil || !info.Mode().IsRegular() ||
+			strings.HasPrefix(n, ".") || strings.HasSuffix(n, ".crdownload") {
+			continue
+		}
+		files = append(files, File{n, "/downloads/" + url.PathEscape(n),
+			info.Size(), info.ModTime()})
+	}
+	slices.SortFunc(files, func(a, b File) int {
+		return b.Modified.Compare(a.Modified) // newest first
+	})
+	w.Header().Set("Cache-Control", "no-store")
+	if err := downloadsTmpl.Execute(w, files); err != nil {
+		log.Print(err)
+	}
+}
+
+func (s *Server) download(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	f, err := s.downloads.Open(name)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Disposition",
+		mime.FormatMediaType("attachment", map[string]string{"filename": name}))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	http.ServeContent(w, r, name, info.ModTime(), f)
+}
