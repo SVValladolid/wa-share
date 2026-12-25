@@ -1,0 +1,11 @@
+[Unit]
+Description=WhatsApp shared session pod
+
+[Pod]
+PodName=wa-share
+PublishPort=127.0.0.1:8080:8080
+ShmSize=1g
+UserNS=keep-id:uid=1000,gid=1000
+
+[Install]
+WantedBy=default.target

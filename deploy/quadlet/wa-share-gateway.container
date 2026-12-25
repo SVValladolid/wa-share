@@ -1,0 +1,17 @@
+[Unit]
+Description=WhatsApp shared session web gateway
+
+[Container]
+ContainerName=wa-share-gateway
+Image=localhost/wa-share-gateway:0.1.0
+Pod=wa-share.pod
+EnvironmentFile=%h/.config/wa-share/wa-share.env
+Volume=%h/wa-share/downloads:/data/downloads:ro,z
+Pull=never
+
+# After implementing group authorization, mount its read-only credential there
+# and point the gateway's configuration at it:
+# Volume=%h/.config/wa-share/google-service-account.json:/run/secrets/google-service-account.json:ro,z
+
+[Install]
+WantedBy=default.target
