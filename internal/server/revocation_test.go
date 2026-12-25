@@ -104,6 +104,19 @@ type testEnv struct {
 func newTestEnv(t *testing.T, directory auth.GroupMembershipSource, recheck, sessionTTL time.Duration) *testEnv {
 	t.Helper()
 	service := newTestAuthService(t, sessionTTL)
+	authorizer, err := auth.NewGroupAuthorizer(directory, auth.GroupAuthorizerConfig{
+		Groups:        []string{testAllowedGroup},
+		CacheTTL:      time.Hour,
+		SourceTimeout: 200 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewGroupAuthorizer: %v", err)
+	}
+	return newTestEnvWithDependencies(t, service, authorizer, recheck)
+}
+
+func newTestEnvWithDependencies(t *testing.T, service *auth.Service, authorizer auth.ServerAuthorizer, recheck time.Duration) *testEnv {
+	t.Helper()
 	leases := lease.New()
 	bridge := vnc.New(startFakeVNC(t), leases, time.Minute, time.Second)
 
@@ -114,14 +127,6 @@ func newTestEnv(t *testing.T, directory auth.GroupMembershipSource, recheck, ses
 	}
 	t.Cleanup(func() { _ = downloads.Close() })
 
-	authorizer, err := auth.NewGroupAuthorizer(directory, auth.GroupAuthorizerConfig{
-		Groups:        []string{testAllowedGroup},
-		CacheTTL:      time.Hour,
-		SourceTimeout: 200 * time.Millisecond,
-	})
-	if err != nil {
-		t.Fatalf("NewGroupAuthorizer: %v", err)
-	}
 	app, err := New(Dependencies{
 		Auth:            service,
 		Authorizer:      authorizer,
