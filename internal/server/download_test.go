@@ -105,7 +105,7 @@ func TestListDownloads(t *testing.T) {
 	if spaceIndex < 0 || newerIndex < 0 || olderIndex < 0 {
 		t.Fatal("downloads page is missing expected files")
 	}
-	if !(spaceIndex < newerIndex && newerIndex < olderIndex) {
+	if spaceIndex >= newerIndex || newerIndex >= olderIndex {
 		t.Fatalf("downloads are not newest-first: space=%d newer=%d older=%d", spaceIndex, newerIndex, olderIndex)
 	}
 }

@@ -339,10 +339,10 @@ func loginCallbackRequest(t *testing.T, attempt loginAttempt, mutate func(url.Va
 	return request
 }
 
-func finishCallback(service *Service, request *http.Request) (Identity, error, *httptest.ResponseRecorder) {
+func finishCallback(service *Service, request *http.Request) (Identity, *httptest.ResponseRecorder, error) {
 	recorder := httptest.NewRecorder()
 	identity, err := service.FinishLogin(recorder, request)
-	return identity, err, recorder
+	return identity, recorder, err
 }
 
 func cookieByName(cookies []*http.Cookie, name string) *http.Cookie {
@@ -552,7 +552,7 @@ func TestFinishLoginSuccess(t *testing.T) {
 	attempt := beginLogin(t, service)
 	provider.arm(attempt)
 
-	identity, err, recorder := finishCallback(service, loginCallbackRequest(t, attempt, nil, ""))
+	identity, recorder, err := finishCallback(service, loginCallbackRequest(t, attempt, nil, ""))
 	if err != nil {
 		t.Fatalf("FinishLogin: %v", err)
 	}
@@ -598,7 +598,7 @@ func TestFinishLoginHostedDomainAndNameFallback(t *testing.T) {
 		"name": "   ",
 	})
 
-	identity, err, _ := finishCallback(service, loginCallbackRequest(t, attempt, nil, ""))
+	identity, _, err := finishCallback(service, loginCallbackRequest(t, attempt, nil, ""))
 	if err != nil {
 		t.Fatalf("FinishLogin with matching hosted domain: %v", err)
 	}
@@ -735,7 +735,7 @@ func TestFinishLoginFailures(t *testing.T) {
 			} else {
 				request = loginCallbackRequest(t, attempt, tc.mutateQuery, tc.omitCookie)
 			}
-			identity, err, _ := finishCallback(service, request)
+			identity, _, err := finishCallback(service, request)
 			if err == nil {
 				t.Fatal("FinishLogin returned nil error")
 			}
@@ -757,7 +757,7 @@ func TestFinishLoginClearCookieAttributes(t *testing.T) {
 	attempt := beginLogin(t, service)
 	provider.arm(attempt)
 
-	_, err, recorder := finishCallback(service, loginCallbackRequest(t, attempt, nil, ""))
+	_, recorder, err := finishCallback(service, loginCallbackRequest(t, attempt, nil, ""))
 	if err != nil {
 		t.Fatalf("FinishLogin: %v", err)
 	}

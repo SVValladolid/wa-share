@@ -71,8 +71,8 @@ func (p *fakeIDP) serveDiscovery(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (p *fakeIDP) serveJWKS(w http.ResponseWriter, _ *http.Request) {
-	modulus := base64.RawURLEncoding.EncodeToString(p.key.PublicKey.N.Bytes())
-	exponent := base64.RawURLEncoding.EncodeToString(big.NewInt(int64(p.key.PublicKey.E)).Bytes())
+	modulus := base64.RawURLEncoding.EncodeToString(p.key.N.Bytes())
+	exponent := base64.RawURLEncoding.EncodeToString(big.NewInt(int64(p.key.E)).Bytes())
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"keys": []map[string]string{{
