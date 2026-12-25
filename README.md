@@ -13,10 +13,10 @@ authorized users while the lease is held.
 ## Status
 
 This is the kickoff skeleton. The Go application compiles and the authentication
-flow is present, but **group authorization is a fail-closed placeholder**.
-Until it is implemented every authenticated request gets HTTP 503. Active
-session revocation and session persistence/logout are also still open. See
-[docs/extension-points.md](docs/extension-points.md).
+flow is present, but **group authorization is a fail-closed placeholder**. The
+OIDC callback currently stops with HTTP 503 and no session is created until it
+is implemented. Active session revocation and session persistence/logout are
+also still open. See [docs/extension-points.md](docs/extension-points.md).
 
 ## Build
 
