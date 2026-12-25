@@ -2,15 +2,16 @@
 
 The application makes two separate decisions:
 
-1. **Authentication:** identify the person through OIDC.
+1. **Authentication:** identify the person through Google OIDC.
 2. **Authorization:** prove that the authenticated person is in an allowed
    Google Workspace group.
 
-The second decision is still the fail-closed placeholder in
-`cmd/wa-share/main.go`. Until it is replaced, successful Google
-authentication ends in HTTP 503 and no session is created.
+Direct Google Workspace authentication and Admin SDK group authorization are the
+only supported path. Google's OIDC ID tokens do **not** contain Group
+membership; the group check uses the Directory API separately. The `hd` claim
+is a domain filter, not group membership.
 
-## What the skeleton implements
+## What is implemented
 
 - OIDC discovery for the configured issuer at startup.
 - Authorization Code flow with PKCE and a confidential client secret.
@@ -19,51 +20,62 @@ authentication ends in HTTP 503 and no session is created.
   `go-oidc`.
 - Nonce and state checks, `email_verified`, and an optional hosted-domain
   (`hd`) check.
+- Google Admin SDK group authorization through a service account with
+  domain-wide delegation and a delegated Workspace admin.
+- Nested groups through `members.list` with
+  `includeDerivedMembership=true`, with full pagination and a page cap.
+- Per-group membership caching, cache-generation fencing, timeouts and
+  fail-closed handling.
+- Fresh authorization before every WebSocket upgrade and periodic revalidation
+  of active VNC bridges.
+- Single-session VNC lease, forced closure of an active bridge when its session
+  loses authorization, and release of the lease.
 - Server-side sessions in memory, with a configurable lifetime (8 hours by
   default).
-- A per-request `auth.Authorizer` decision; the WebSocket route is wrapped in
-  the same middleware and therefore checks authorization before upgrading.
-- Fail-closed behavior: a token or authorizer error never creates or extends a
-  session.
 
-The `hd` check is a domain filter, not group membership. The ID token is not
-stored; the application does not request offline access.
+The ID token is not stored; the application does not request offline access.
+The OIDC session is not persisted across gateway restarts, and logout is not
+implemented.
 
-Configuration used by the code:
+## Configuration
 
-| Variable | Purpose |
-|---|---|
-| `WA_SHARE_PUBLIC_URL` | Origin used for the callback and cookie policy |
-| `WA_SHARE_OIDC_ISSUER` | Defaults to `https://accounts.google.com` |
-| `WA_SHARE_OIDC_CLIENT_ID` | OIDC client |
-| `WA_SHARE_OIDC_CLIENT_SECRET` | OIDC client secret |
-| `WA_SHARE_OIDC_SCOPES` | Defaults to `openid,email,profile` |
-| `WA_SHARE_OIDC_HOSTED_DOMAIN` | Optional `hd` restriction |
-| `WA_SHARE_SESSION_TTL` | Session lifetime |
+The gateway refuses to start if the required OIDC or Google configuration is
+missing.
 
-The redirect URI is `<WA_SHARE_PUBLIC_URL>/auth/callback`.
+| Variable | Default | Purpose |
+|---|---|---|
+| `WA_SHARE_PUBLIC_URL` | required | Origin used for the callback and cookie policy |
+| `WA_SHARE_OIDC_ISSUER` | `https://accounts.google.com` | Google OIDC issuer; direct Google is the only supported path |
+| `WA_SHARE_OIDC_CLIENT_ID` | required | OAuth web client ID |
+| `WA_SHARE_OIDC_CLIENT_SECRET` | required | OAuth web client secret |
+| `WA_SHARE_OIDC_SCOPES` | `openid,email,profile` | Comma-separated OIDC scopes |
+| `WA_SHARE_OIDC_HOSTED_DOMAIN` | empty | Optional Google `hd` restriction |
+| `WA_SHARE_GOOGLE_GROUPS` | required | Comma-separated allowed group addresses |
+| `WA_SHARE_GOOGLE_ADMIN_SUBJECT` | required | Workspace admin impersonated by the service account |
+| `WA_SHARE_GOOGLE_CREDENTIALS_FILE` | required | Service-account JSON path |
+| `WA_SHARE_GOOGLE_GROUP_CACHE_TTL` | `1m` | Group membership cache TTL; allowed range `5s`–`5m` |
+| `WA_SHARE_GOOGLE_RECHECK_INTERVAL` | `1m` | Active-VNC revalidation interval; allowed range `5s`–`5m` |
+| `WA_SHARE_SESSION_TTL` | `8h` | In-memory session lifetime |
 
-## Direct Google authentication
+The redirect URI is `<WA_SHARE_PUBLIC_URL>/auth/callback`. Group addresses and
+the admin subject must be valid email addresses. The service account key is a
+secret and must not be committed.
+
+## Google OAuth client
 
 Create a **Web application** OAuth client in the Google Cloud project:
 
-1. Enable the APIs you need. Authentication uses Google OIDC; group reads use
-   the Admin SDK Directory API.
-2. Add the exact redirect URI:
+1. Enable the Admin SDK API for group reads.
+2. Add the exact redirect URI, for example
    `https://wa-share.example.org/auth/callback`.
 3. Configure the OAuth consent screen for internal Workspace use.
-4. Put the client ID and secret in the gateway environment file. Do not commit
-   them.
-5. Set `WA_SHARE_OIDC_HOSTED_DOMAIN` to the Workspace domain if the OIDC client
-   should reject Accounts outside it.
+4. Put the client ID and secret in the gateway environment file.
+5. Set `WA_SHARE_OIDC_HOSTED_DOMAIN` to the Workspace domain when accounts from
+   other domains must be rejected.
 
-Google's OIDC ID tokens do **not** contain Google Workspace group membership.
-The group check must call the Directory API. Do not treat the `hd` claim as
-sufficient authorization.
+## Google group authorization setup
 
-## Direct group authorization
-
-### Google Cloud and Workspace setup
+### Service account and domain-wide delegation
 
 1. Create a service account in the same Google Cloud project. Download one
    JSON key; it is a secret.
@@ -77,122 +89,174 @@ sufficient authorization.
    ```
 
 4. Choose a Workspace admin account that the gateway will impersonate for
-   directory reads. It must be able to read the allowed group and its members;
+   directory reads. It must be able to read each allowed group and its members;
    it does not need to be the everyday login account.
-5. Mount the key read-only into the gateway and point the eventual authorizer
-   configuration at it. The commented `Volume` line in
-   `deploy/quadlet/wa-share-gateway.container` shows the expected shape.
+5. Put the key at `~/.config/wa-share/google-service-account.json` with mode
+   `600`. The gateway Quadlet mounts it read-only at
+   `/run/secrets/google-service-account.json`.
+6. Put the allowed group addresses in `WA_SHARE_GOOGLE_GROUPS` and the
+   impersonated admin in `WA_SHARE_GOOGLE_ADMIN_SUBJECT`.
 
 The delegated read scope lets the service account list group membership. It
 does not let it modify groups or read unrelated user data.
 
 ### Membership lookup
 
-Set an allowlist of group addresses. For each allowed group, the simplest
-correct lookup that includes nested groups is:
+The implementation in `internal/googleadmin/directory.go` calls the Admin SDK
+`members.list` endpoint with:
 
-1. Call the Admin SDK `members.list` endpoint with
-   `includeDerivedMembership=true` and page through the result:
-   `GET https://admin.googleapis.com/admin/directory/v1/groups/{groupKey}/members`.
-2. Match the authenticated identity's email (case-insensitive) against the
-   returned user entries.
-3. Treat the result as membership in that allowed group.
+- `includeDerivedMembership=true`, so nested-group members count;
+- pagination through every page, with a visited-token cycle check and a
+  1000-page cap;
+- a strict `type == "USER"` filter, so nested group entries are not treated as
+  users;
+- case-insensitive email comparison after normalization.
 
-This API includes indirect memberships when requested; Google documents the
-parameter as "Whether to list indirect memberships" in the
+Google documents the derived-membership parameter in the
 [`members.list` reference](https://developers.google.com/workspace/admin/directory/reference/rest/v1/members/list).
-It requires the Directory API group read scope above.
-
-For a very large allowed group, an alternative is to walk ancestry:
-
-1. [`groups.list`](https://developers.google.com/workspace/admin/directory/v1/guides/manage-groups)
-   with `userKey=<user primary email>` returns the user's groups.
-2. For each group, `groups.list` with `userKey=<group primary email>` returns
-   the groups that contain it.
-3. Repeat with pagination, a visited set and a depth limit until the allowed
-   group is found.
+The request uses the group-read-only scope above.
 
 Cloud Identity's
 [`checkTransitiveMembership`](https://docs.cloud.google.com/identity/docs/reference/rest/v1/groups.memberships/checkTransitiveMembership)
-is purpose-built for a single user/group query, but it is limited to certain
-Enterprise and Cloud Identity Premium editions and has historically been
-unavailable to Google Workspace for Nonprofits. Do not make it the only path
-without checking the edition.
+is not used: it is limited to certain Enterprise and Cloud Identity Premium
+editions and has historically been unavailable to Google Workspace for
+Nonprofits.
 
-### Implementation contract
+For context, an ancestry walk using
+[`groups.list`](https://developers.google.com/workspace/admin/directory/v1/guides/manage-groups)
+is a possible lower-data alternative for very large groups, but it is not
+implemented.
 
-Implement `auth.Authorizer` and replace `notConfiguredAuthorizer` in
-`cmd/wa-share/main.go`:
+### Multi-group semantics
 
-```go
-type Authorizer interface {
-    Authorize(ctx context.Context, identity auth.Identity) (bool, error)
-}
-```
+`WA_SHARE_GOOGLE_GROUPS` is an allowlist. A membership confirmation from any
+allowed group grants access. If one group lookup fails, the other groups are
+still checked; an error is returned only when no group confirms membership and
+at least one lookup failed. This prevents one broken or unreadable group from
+denying a member who is confirmed by another allowed group.
 
-The implementation should:
+## Runtime behavior
 
-- use service-account impersonation, not the end user's OAuth token;
-- page through API results;
-- cache per-group results for a short TTL to protect API quota;
-- treat an API error as an error, never as membership;
-- log the identity and reason without logging tokens or credentials.
+### Authentication and session creation
 
-The environment names for these settings are not wired yet. A reasonable
-extension is `WA_SHARE_GOOGLE_GROUPS`, `WA_SHARE_GOOGLE_ADMIN_SUBJECT` and
-`WA_SHARE_GOOGLE_CREDENTIALS_FILE`.
+1. An unauthenticated HTML request is redirected to `/auth/login`.
+2. `/auth/login` sets the OIDC state, nonce and PKCE cookies and redirects to
+   Google.
+3. Google redirects back to `/auth/callback`. The gateway exchanges the code,
+   verifies the ID token and extracts the identity.
+4. The callback checks group membership through the authorizer. A denied
+   identity gets the **Unauthorised** page; a lookup error fails closed with
+   HTTP 503.
+5. An authorized identity gets a server-side session and an `HttpOnly` cookie.
 
-### Revocation and active connections
+The callback, ordinary protected HTTP requests and downloads use the short-lived
+per-group membership cache. `WA_SHARE_GOOGLE_GROUP_CACHE_TTL` bounds how long a
+successful membership decision can be reused. If the cached entry has expired,
+the group is fetched again; if that fetch fails, the request fails closed.
 
-The current middleware checks the authorizer on every new protected request.
-That is enough to stop a removed member from starting any new page, download or
-WebSocket once authorization is implemented and the check is not served from a
-stale cache. It does **not** close a WebSocket that is already running.
+The code requires `auth.ServerAuthorizer`, which includes both
+`AuthorizeFresh` and `AuthorizeFreshBatch`. There is no cached fallback for a
+WebSocket upgrade or active-bridge revalidation.
 
-The intended design is:
+### Timeouts, errors and cache fencing
 
-- keep the request authorization cache short (a few minutes at most);
-- re-check the active VNC session periodically; on a definitive denial, cancel
-  its context, close both directions of the bridge and release the lease;
-- force a fresh check when a new VNC connection is attempted, rather than
-  relying on a long cached value;
-- fail closed on a fresh check, and only close an active connection on a
-  definitive denial if transient API errors should not interrupt service.
+- The Google HTTP client and token source have a 15-second timeout.
+- Each group/source lookup has a 15-second budget.
+- Each request authorization decision has a 30-second budget.
+- A revalidation cycle is bounded by
+  `min(WA_SHARE_GOOGLE_RECHECK_INTERVAL, 30s)`.
+- A source call that ignores cancellation is abandoned at the lookup deadline
+  so it cannot wedge later cycles; the Google client is independently bounded
+  by its HTTP timeout.
+- Per-group cache writes are generation-fenced so an older, slower refresh
+  cannot overwrite a newer membership snapshot.
+- A lookup error is never treated as membership. A failed latest refresh removes
+  the old cached allow; an older, abandoned refresh cannot overwrite a newer
+  snapshot.
 
-Tracking active connections and their cancel functions is not implemented yet.
-The bridge carries the TODO in `internal/vnc/vnc.go`; persistent sessions and
-logout are also extension points. Immediate event-driven revocation would need
-additional Google Workspace notification infrastructure and is not required for
-the initial design.
+### WebSocket authorization
 
-## Local testing and HTTPS
+`GET /websockify` is checked before the upgrade:
 
-For the quickest local loop:
+1. session cookie and cached authorization by the shared middleware;
+2. a fresh group check in the WebSocket handler (no cache);
+3. an available single VNC lease;
+4. an acceptable WebSocket Origin.
 
-- Set `WA_SHARE_PUBLIC_URL=http://localhost:8080` and
-  `WA_SHARE_DEV_INSECURE_HTTP=true`.
-- Register `http://localhost:8080/auth/callback` on the OAuth client.
-  [Google permits localhost HTTP redirect URIs](https://developers.google.com/identity/protocols/oauth2/web-server#uri-validation)
-  for web-server testing.
-- The browser treats localhost as a secure context, so noVNC still runs;
-  cookies are not `Secure` in this mode.
+A denied or unverifiable fresh check invalidates the session, creates no lease
+and returns an HTTP error before the upgrade. A new WebSocket does not rely on a
+previous page load's authorization decision.
 
-Never set the development flag for a non-loopback host. The application rejects
-that combination. For a production-like local setup, use Caddy with an internal
-certificate and an HTTPS public URL; see
-[Deployment and local development](deployment.md#local-development).
+### Active VNC revocation
 
-## Current failure behavior
+At each `WA_SHARE_GOOGLE_RECHECK_INTERVAL`, the gateway performs one batch
+refresh:
+
+1. list allowed groups once each (one fresh snapshot per group);
+2. evaluate every active VNC bridge identity against that snapshot;
+3. on a denial, timeout or lookup error, invalidate the session, cancel the
+   bridge, close its WebSocket promptly and release the VNC lease.
+
+Only bridges with an active VNC connection are polled. Idle sessions are not
+polled; their next HTTP request is checked against the group cache, so an idle
+session can receive cached authorization until the cache TTL expires. The
+active revocation window is up to the recheck interval plus one bounded cycle.
+It is a polling design, not an event-driven notification mechanism.
+
+An already-started HTTP download may finish after its session is invalidated or
+expires. New requests still pass through the authorization middleware. This is
+an accepted limitation; download responses are not force-cancelled mid-stream.
+
+### Failure behavior
 
 | Condition | Result |
 |---|---|
 | No session on an HTML navigation | Redirect to `/auth/login` |
 | No session on WebSocket/API-like request | HTTP 401 |
 | Invalid state, nonce, code or ID token | HTTP 403; no session |
-| Authenticated identity not in the allowed group | `Unauthorised` page, HTTP 403 |
-| Authorizer lookup error | HTTP 503; no new session |
+| Authenticated identity not in an allowed group | `Unauthorised` page; no session on callback |
+| Group lookup error during callback or ordinary request | HTTP 503; fail closed |
+| Group lookup error during active-VNC revalidation | Session invalidated and bridge closed |
 | Authorized, VNC lease taken | HTTP 409 before WebSocket upgrade |
-| Valid session but group removed while VNC is active | Not yet enforced against the live WebSocket |
+| Group removed while VNC is active | Bridge closed within the recheck interval plus one bounded cycle |
+| Group removed with only an idle session | Next request is denied once the group-cache TTL expires |
+| Group removed while a download is in flight | The in-flight response may finish |
 
-The last row is the main security gap remaining after group authorization is
-implemented.
+## Code map
+
+| Path | Responsibility |
+|---|---|
+| `internal/auth/oidc.go` | OIDC login start, callback, PKCE/state/nonce and ID-token validation |
+| `internal/auth/session.go` | In-memory sessions, cookies, session enumeration and invalidation |
+| `internal/auth/group.go` | Group allowlist, membership cache, fresh/batch checks and timeouts |
+| `internal/googleadmin/directory.go` | Admin SDK client, delegated service account and nested member listing |
+| `internal/server/server.go` | Request authorization, OIDC callback wiring, WebSocket checks and active-session monitor |
+| `internal/vnc/vnc.go` | Lease, WebSocket bridge, connection fencing and cancellation |
+
+## Local testing and HTTPS
+
+The quickest local loop:
+
+- Configure a development OAuth client with
+  `http://localhost:8080/auth/callback`.
+- Configure the Google group/service-account settings in the environment file.
+  The gateway still requires them; there is no development auth bypass.
+- Set `WA_SHARE_PUBLIC_URL=http://localhost:8080` and
+  `WA_SHARE_DEV_INSECURE_HTTP=true`.
+- The browser treats localhost as a secure context, so noVNC still runs;
+  cookies are not `Secure` in this mode.
+
+[Google permits localhost HTTP redirect URIs](https://developers.google.com/identity/protocols/oauth2/web-server#uri-validation)
+for web-server testing. Never set the development flag for a non-loopback host;
+the application rejects that combination. For a production-like local setup,
+use Caddy with an internal certificate and an HTTPS public URL; see
+[Deployment and local development](deployment.md#local-development).
+
+## Remaining limitations
+
+- Sessions are in memory; restarting the gateway logs everyone out.
+- Logout and persistent session storage are not implemented.
+- Already-started HTTP downloads are not cancelled after revocation.
+- The Google source is exercised through fakes in tests; live domain-wide
+  delegation and a live Admin API were not exercised in this environment.
+- OIDC callback unit-test coverage remains a follow-up.

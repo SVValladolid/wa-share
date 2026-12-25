@@ -26,6 +26,8 @@ accurate.
   to the provider redirect and must be consumed server-side without logging.
   The session cookie is `HttpOnly`; the explicit loopback HTTP development
   switch is the only exception to `Secure` cookies.
+- The Google service-account key is a secret. Keep it read-only to the gateway
+  and never commit it.
 - Do not weaken container isolation by adding privileged mode, host networking,
   unconfined seccomp/SELinux, or `--no-sandbox` without an explicit decision from
   the user. Rootless Chromium sandbox behavior is a deployment decision.
@@ -33,17 +35,13 @@ accurate.
   it through `defaults.json` / `mandatory.json` and keep its `LICENSE.txt`.
   Access control must never depend on which noVNC client mode is used.
 
-## Deliberate extension points
+## Open extension points
 
-Search for `TODO(extension)` and read `docs/extension-points.md`. These are
-intentionally incomplete and currently fail closed:
-
-- Google Workspace group authorization (the placeholder in `cmd/wa-share`).
-- Group lookup caching and revocation of active sessions/connections.
-- Persistent sessions, logout and expiry cleanup.
-
-Do not silently implement these while doing unrelated work. If a change would
-complete one, make it an explicit, documented decision.
+Read `docs/extension-points.md` for the current open items. They include session
+persistence/logout, cancellation of already-started HTTP downloads, OIDC
+callback test coverage and rootless Chromium sandbox verification. Do not
+silently widen these gaps while doing unrelated work; follow the fail-closed
+rules and document accepted limitations.
 
 ## Code rules
 
@@ -52,11 +50,20 @@ complete one, make it an explicit, documented decision.
   direct Google Workspace authentication and authorization is the only supported
   path; do not add alternative identity-provider integrations. Authentication
   alone does not grant access; the authorizer is a separate decision.
-- The authorization check runs per request in the current skeleton. If you add
-  caching, make its TTL explicit, document the revocation delay, and still
-  close active VNC connections through the session/authorizer design.
+- Group authorization uses the Google Admin SDK with a service-account
+  domain-wide-delegated admin. Preserve nested-group support and the
+  multi-group rule: a confirming group grants access; a lookup error is only
+  returned when no group confirms and at least one lookup failed.
+- Fresh authorization is mandatory for WebSocket handshakes and active-bridge
+  revalidation (`auth.ServerAuthorizer`). Do not add a cached fallback for those
+  paths. Ordinary HTTP requests use the short-lived group cache; keep its TTL,
+  bounds and revocation windows explicit and documented.
+- Keep the Google HTTP, source-lookup, request-check and revalidation-cycle
+  timeouts, plus cache generation fencing. One failed lookup must not become an
+  allow decision.
 - Downloads must stay behind authorization. List and serve through the
-  `os.Root`; exclude hidden files, non-regular files and `.crdownload`. Serve
+  `os.Root`; use `isDownloadableName` so only top-level, visible, complete files
+  are served. Reject path separators, hidden names and `.crdownload`; serve
   files as attachments with `X-Content-Type-Options: nosniff`.
 - The VNC lease is in-memory and single-holder. A rejected lease must not
   upgrade the WebSocket. Do not rely on the browser page to enforce exclusivity.

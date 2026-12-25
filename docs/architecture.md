@@ -10,9 +10,9 @@ The application has two separate access decisions:
 1. **Authentication:** Google OIDC establishes who the user is.
 2. **Authorization:** the identity must be in an allowed Google Workspace group.
 
-Group authorization is a deliberate extension point. The current placeholder
-authorizer rejects the OIDC callback, so no session is created and the protected
-UI is not usable yet.
+Group authorization is implemented with a Google service account, the
+domain-wide group-read scope and the Admin SDK Directory API. Nested groups are
+included. See [OIDC authentication and authorization](oidc.md).
 
 ## Components
 
@@ -50,8 +50,9 @@ directories are owned by the rootless service user.
    to Google.
 3. Google redirects back to `/auth/callback`. The gateway exchanges the code,
    verifies the ID token and extracts the identity.
-4. The authorizer receives the identity. A denied identity gets the
-   **Unauthorised** page; a lookup error fails closed with HTTP 503.
+4. The authorizer receives the identity and checks the allowed groups. A denied
+   identity gets the **Unauthorised** page; a lookup error fails closed with
+   HTTP 503.
 5. Only an authorized identity gets a server-side session and an `HttpOnly`
    session cookie.
 
@@ -70,21 +71,24 @@ Every protected route is wrapped by the same middleware:
 - `/websockify`
 
 The middleware requires a session, asks the authorizer about the identity, and
-only then adds the identity to the request context. There is no path that
-reaches noVNC or the downloads handler without passing it.
+only then adds the identity and session ID to the request context. There is no
+path that reaches noVNC or the downloads handler without passing it.
 
-The current authorizer is an intentionally unavailable placeholder, so login
-fails closed after Google authentication. It is the first extension point to
-complete.
+Ordinary HTTP requests use the short-lived per-group membership cache. The OIDC
+callback and idle sessions are therefore bounded by the cache TTL; active VNC
+connections are checked separately as described below. The configured timeout
+bounds the Google HTTP client, each source lookup, each request decision and
+each revalidation cycle.
 
 ### WebSocket and lease
 
 `GET /websockify` is a normal HTTP request until the upgrade. Before upgrading,
 the gateway checks:
 
-1. the session cookie and current group authorization (shared middleware);
-2. that no other person holds the single VNC lease;
-3. that the WebSocket Origin is acceptable (the WebSocket library rejects
+1. the session cookie and cached group authorization (shared middleware);
+2. a fresh group authorization check in the WebSocket handler;
+3. that no other person holds the single VNC lease;
+4. that the WebSocket Origin is acceptable (the WebSocket library rejects
    cross-origin handshakes by default).
 
 It also connects to the VNC server before accepting the upgrade, so an
@@ -96,6 +100,14 @@ name is shown to other authorized users on `/`. Downloads do not use the lease
 and remain available to authorized members while it is held. The connection is
 bounded by `WA_SHARE_VNC_MAX_DURATION` (30 minutes by default).
 
+At each `WA_SHARE_GOOGLE_RECHECK_INTERVAL`, the gateway refreshes every allowed
+group once and revalidates every active VNC bridge against that snapshot. A
+denied or unverifiable session is invalidated, the bridge is cancelled, the
+lease is released and the active WebSocket is closed. Idle sessions are not
+polled; they are checked on their next request and may use the group cache for
+up to its TTL. A new WebSocket never uses the cache. The active revocation
+window is up to the recheck interval plus one bounded cycle.
+
 The bridge preserves binary WebSocket messages and disables the library's
 default 32 KiB message limit because RFB updates commonly exceed it. After the
 upgrade it uses a bounded context, not the original HTTP request context.
@@ -106,10 +118,12 @@ Chromium downloads into `/home/kiosk/downloads`, which is the host's
 `~/wa-share/downloads` bind mount. The gateway mounts the same host directory
 read-only at `/data/downloads`.
 
-Every authorized member sees every regular, non-hidden file. The list excludes
-`.crdownload` partial files. The handler opens files through `os.Root`, serves
-them as attachments, disables MIME sniffing, and sets `Cache-Control: no-store`.
-The files are untrusted data; never execute or render them.
+Every authorized member sees every regular, non-hidden, complete top-level file.
+Both listing and direct download reject hidden names, `.crdownload`, path
+separators and non-regular entries. The handler opens files through `os.Root`,
+serves them as attachments, disables MIME sniffing, and sets
+`Cache-Control: no-store`. The files are untrusted data; never execute or render
+them.
 
 ### noVNC
 
@@ -142,20 +156,24 @@ decision.
   published port for 5900 or move VNC outside the pod.
 - The kiosk holds the WhatsApp login in a persistent Chromium profile. Treat
   the profile and downloads directory as sensitive application data.
+- The Google service-account key is mounted read-only. The group check requires
+  a delegated Workspace admin and the group-read-only scope. Directory failures
+  fail closed, including invalidating active sessions during revalidation.
 - The browser is untrusted. The authorization decision is never made in
   JavaScript.
 - Responses set `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`
   and `Referrer-Policy: no-referrer`. Caddy is the appropriate place for HSTS.
 - The OIDC session is in memory. A gateway restart logs everyone out. That is
-  an accepted skeleton limitation, not a revocation guarantee.
+  an accepted limitation, not a revocation guarantee.
 
 ## Code map
 
 | Path | Responsibility |
 |---|---|
-| `cmd/wa-share/` | Configuration wiring, placeholder authorizer, HTTP server lifecycle |
+| `cmd/wa-share/` | Configuration wiring, authorizer assembly, HTTP server lifecycle |
 | `internal/config/` | Environment loading and public-URL/cookie validation |
 | `internal/auth/` | OIDC flow, token validation, sessions, authorizer interface |
+| `internal/googleadmin/` | Admin SDK service-account group lookup, nested members and pagination |
 | `internal/server/` | Authorization middleware, pages, downloads, WebSocket route |
 | `internal/lease/` | Single-holder VNC lease |
 | `internal/vnc/` | WebSocket-to-TCP bridge |
@@ -165,10 +183,11 @@ decision.
 
 ## Known gaps
 
-The current skeleton intentionally leaves these open; see
-[Extension points](extension-points.md) for details and acceptance criteria.
+See [Extension points](extension-points.md) for the current details and
+acceptance criteria.
 
-- Google Workspace group lookup and nested group support.
-- Revocation of active sessions and WebSocket connections.
 - Persistent sessions, logout and background expiry cleanup.
+- Idle sessions may use cached authorization until the group-cache TTL expires;
+  already-started HTTP downloads may finish after revocation.
+- OIDC callback validation tests remain a coverage gap.
 - Runtime verification of rootless Chromium sandbox settings.

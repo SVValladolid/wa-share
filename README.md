@@ -12,16 +12,19 @@ authorized users while the lease is held.
 
 ## Status
 
-This is the kickoff skeleton. The Go application compiles and the authentication
-flow is present, but **group authorization is a fail-closed placeholder**. The
-OIDC callback currently stops with HTTP 503 and no session is created until it
-is implemented. Active session revocation and session persistence/logout are
-also still open. See [docs/extension-points.md](docs/extension-points.md).
+Direct Google Workspace OIDC authentication and group authorization are
+implemented, including nested groups. Group membership is cached, new WebSocket
+connections get a fresh authorization check, and active VNC sessions are
+periodically revalidated and closed when authorization is lost. Session
+persistence/logout, cancellation of already-started downloads and runtime
+verification of the Google/container integrations remain open. See
+[docs/extension-points.md](docs/extension-points.md).
 
 ## Build
 
-Requirements: Go 1.26+, rootless Podman for images, and Podman Quadlet/systemd
-for deployment.
+Requirements: Go 1.26+, rootless Podman for images, Podman Quadlet/systemd for
+deployment, and a Google Workspace OAuth client plus a service account with
+domain-wide delegation for group reads.
 
 ```sh
 make build     # bin/wa-share plus locally tagged gateway and kiosk images
@@ -39,10 +42,11 @@ Production TLS is terminated by Caddy, which proxies to `127.0.0.1:8080`.
 Only that loopback port is published by the pod; VNC never leaves it.
 
 ```sh
-mkdir -p ~/wa-share/downloads ~/wa-share/chromium-profile ~/.config/wa-share
-cp deploy/quadlet/wa-share.env.example ~/.config/wa-share/wa-share.env
-chmod 600 ~/.config/wa-share/wa-share.env
-# edit the env file and the image tags in the units, then:
+install -d -m 700 ~/wa-share/downloads ~/wa-share/chromium-profile ~/.config/wa-share
+install -m 600 deploy/quadlet/wa-share.env.example ~/.config/wa-share/wa-share.env
+# Put the Google service-account JSON at:
+# ~/.config/wa-share/google-service-account.json (mode 600)
+# Edit the env file and, if needed, the image tags in the units, then:
 cp deploy/quadlet/wa-share.pod deploy/quadlet/wa-share-*.container ~/.config/containers/systemd/
 loginctl enable-linger "$USER"
 systemctl --user daemon-reload
