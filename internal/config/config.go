@@ -22,6 +22,8 @@ const (
 	defaultOIDCScopes        = "openid,email,profile"
 	defaultGroupCacheTTL     = time.Minute
 	defaultRecheckInterval   = time.Minute
+	minGoogleGroupInterval   = 5 * time.Second
+	maxGoogleGroupInterval   = 5 * time.Minute
 )
 
 type Config struct {
@@ -94,11 +96,21 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	groupCacheTTL, err := durationEnv("WA_SHARE_GOOGLE_GROUP_CACHE_TTL", defaultGroupCacheTTL)
+	groupCacheTTL, err := boundedDurationEnv(
+		"WA_SHARE_GOOGLE_GROUP_CACHE_TTL",
+		defaultGroupCacheTTL,
+		minGoogleGroupInterval,
+		maxGoogleGroupInterval,
+	)
 	if err != nil {
 		return Config{}, err
 	}
-	recheckInterval, err := durationEnv("WA_SHARE_GOOGLE_RECHECK_INTERVAL", defaultRecheckInterval)
+	recheckInterval, err := boundedDurationEnv(
+		"WA_SHARE_GOOGLE_RECHECK_INTERVAL",
+		defaultRecheckInterval,
+		minGoogleGroupInterval,
+		maxGoogleGroupInterval,
+	)
 	if err != nil {
 		return Config{}, err
 	}
@@ -291,6 +303,17 @@ func durationEnv(name string, fallback time.Duration) (time.Duration, error) {
 	}
 	if value <= 0 {
 		return 0, fmt.Errorf("%s must be greater than zero", name)
+	}
+	return value, nil
+}
+
+func boundedDurationEnv(name string, fallback, minimum, maximum time.Duration) (time.Duration, error) {
+	value, err := durationEnv(name, fallback)
+	if err != nil {
+		return 0, err
+	}
+	if value < minimum || value > maximum {
+		return 0, fmt.Errorf("%s must be between %s and %s", name, minimum, maximum)
 	}
 	return value, nil
 }

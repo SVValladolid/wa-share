@@ -62,13 +62,12 @@ func main() {
 	if err != nil {
 		log.Fatalf("configure group authorization: %v", err)
 	}
-	authorizer := auth.Authorizer(groupAuthorizer)
 	log.Printf("group authorization enabled for %d Google Workspace group(s); cache TTL %s; recheck interval %s",
 		len(cfg.Google.Groups), cfg.Google.GroupCacheTTL, cfg.Google.RecheckInterval)
 
 	app, err := server.New(server.Dependencies{
 		Auth:            authService,
-		Authorizer:      authorizer,
+		Authorizer:      groupAuthorizer,
 		Lease:           leases,
 		Bridge:          bridge,
 		Downloads:       downloads,

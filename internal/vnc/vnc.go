@@ -2,6 +2,7 @@ package vnc
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log"
 	"net"
@@ -13,27 +14,44 @@ import (
 	"github.com/coder/websocket"
 )
 
+// sessionFenceTTL bounds the late-registration fence for a session whose
+// connections were closed. Revalidation is the backstop for sessions older than
+// this fence.
+const sessionFenceTTL = 5 * time.Minute
+
+var (
+	errBridgeClosed  = errors.New("VNC bridge is closed")
+	errSessionClosed = errors.New("VNC session is closed")
+)
+
 type Bridge struct {
 	addr        string
 	leases      *lease.Manager
 	maxDuration time.Duration
 	dialTimeout time.Duration
 
-	mu     sync.Mutex
-	active map[string]map[*activeConnection]struct{}
+	// mu serializes registration, removal and snapshots. It is never held
+	// while canceling or waiting for handlers, and no lease-manager lock is
+	// taken while holding it.
+	mu             sync.Mutex
+	closed         bool
+	closedSessions map[string]time.Time
+	handlers       map[string]map[*handler]struct{}
 }
 
-type activeConnection struct {
+type handler struct {
 	cancel context.CancelFunc
+	done   chan struct{}
 }
 
 func New(addr string, leases *lease.Manager, maxDuration, dialTimeout time.Duration) *Bridge {
 	return &Bridge{
-		addr:        addr,
-		leases:      leases,
-		maxDuration: maxDuration,
-		dialTimeout: dialTimeout,
-		active:      make(map[string]map[*activeConnection]struct{}),
+		addr:           addr,
+		leases:         leases,
+		maxDuration:    maxDuration,
+		dialTimeout:    dialTimeout,
+		closedSessions: make(map[string]time.Time),
+		handlers:       make(map[string]map[*handler]struct{}),
 	}
 }
 
@@ -50,44 +68,103 @@ func (b *Bridge) ServeWS(w http.ResponseWriter, r *http.Request, holder lease.Ho
 		return
 	}
 
+	handlerCtx, cancelHandler := context.WithCancel(context.Background())
+	registered, err := b.register(sessionID, cancelHandler)
+	if err != nil {
+		cancelHandler()
+		if errors.Is(err, errBridgeClosed) {
+			http.Error(w, "VNC bridge is shutting down", http.StatusServiceUnavailable)
+		} else {
+			http.Error(w, "forbidden", http.StatusForbidden)
+		}
+		return
+	}
+
+	var (
+		record       *lease.Lease
+		tcp          net.Conn
+		ws           *websocket.Conn
+		conn         net.Conn
+		bridgeCancel context.CancelFunc
+	)
+	// Release the lease before signaling done so CloseSession and CloseAll only
+	// return after the lease is available again.
+	defer func() {
+		if ws != nil {
+			// CloseNow avoids waiting for a graceful close handshake from an
+			// unresponsive client, which would delay lease release.
+			ws.CloseNow()
+		}
+		if conn != nil {
+			_ = conn.Close()
+		}
+		if tcp != nil {
+			_ = tcp.Close()
+		}
+		if bridgeCancel != nil {
+			bridgeCancel()
+		}
+		cancelHandler()
+		if record != nil {
+			b.leases.Release(record)
+		}
+		b.unregister(sessionID, registered)
+		close(registered.done)
+	}()
+
+	if status := b.closedStatus(sessionID); status != 0 {
+		http.Error(w, http.StatusText(status), status)
+		return
+	}
+
 	record, ok := b.leases.TryAcquire(holder)
 	if !ok {
 		http.Error(w, "shared session is already in use", http.StatusConflict)
 		return
 	}
-	defer b.leases.Release(record)
 
-	dialCtx, cancelDial := context.WithTimeout(r.Context(), b.dialTimeout)
-	defer cancelDial()
-	tcp, err := (&net.Dialer{}).DialContext(dialCtx, "tcp", b.addr)
+	if status := b.closedStatus(sessionID); status != 0 {
+		http.Error(w, http.StatusText(status), status)
+		return
+	}
+
+	dialCtx, cancelDial := context.WithTimeout(handlerCtx, b.dialTimeout)
+	tcp, err = (&net.Dialer{}).DialContext(dialCtx, "tcp", b.addr)
+	cancelDial()
 	if err != nil {
+		if status := b.closedStatus(sessionID); status != 0 {
+			http.Error(w, http.StatusText(status), status)
+			return
+		}
 		log.Printf("vnc: connect to %s: %v", b.addr, err)
 		http.Error(w, "VNC server unavailable", http.StatusBadGateway)
 		return
 	}
-	defer tcp.Close()
 
-	ws, err := websocket.Accept(w, r, nil)
+	if status := b.closedStatus(sessionID); status != 0 {
+		http.Error(w, http.StatusText(status), status)
+		return
+	}
+
+	ws, err = websocket.Accept(w, r, nil)
 	if err != nil {
 		// Accept has already written the HTTP error response.
 		log.Printf("vnc: accept websocket: %v", err)
 		return
 	}
-	defer ws.CloseNow()
+	if b.closedStatus(sessionID) != 0 {
+		return
+	}
 
 	// RFB messages frequently exceed the library's 32 KiB default.
 	ws.SetReadLimit(-1)
 
 	// Do not derive this context from r.Context(): net/http documents that its
 	// request context is not reliable after a connection has been hijacked.
-	ctx, cancel := context.WithTimeout(context.Background(), b.maxDuration)
-	defer cancel()
-
-	tracked := b.track(sessionID, cancel)
-	defer b.untrack(sessionID, tracked)
-
-	conn := websocket.NetConn(ctx, ws, websocket.MessageBinary)
-	defer conn.Close()
+	// Deriving it from handlerCtx lets CloseSession/CloseAll cancel the bridge.
+	ctx, cancel := context.WithTimeout(handlerCtx, b.maxDuration)
+	bridgeCancel = cancel
+	conn = websocket.NetConn(ctx, ws, websocket.MessageBinary)
 
 	done := make(chan struct{}, 2)
 	go func() {
@@ -105,67 +182,125 @@ func (b *Bridge) ServeWS(w http.ResponseWriter, r *http.Request, holder lease.Ho
 	}
 }
 
-func (b *Bridge) track(sessionID string, cancel context.CancelFunc) *activeConnection {
+func (b *Bridge) register(sessionID string, cancel context.CancelFunc) (*handler, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	connection := &activeConnection{cancel: cancel}
-	connections := b.active[sessionID]
+	if b.closed {
+		return nil, errBridgeClosed
+	}
+	now := time.Now()
+	b.pruneClosedSessionsLocked(now)
+	if _, closed := b.closedSessions[sessionID]; closed {
+		return nil, errSessionClosed
+	}
+	h := &handler{cancel: cancel, done: make(chan struct{})}
+	connections := b.handlers[sessionID]
 	if connections == nil {
-		connections = make(map[*activeConnection]struct{})
-		b.active[sessionID] = connections
+		connections = make(map[*handler]struct{})
+		b.handlers[sessionID] = connections
 	}
-	connections[connection] = struct{}{}
-	return connection
+	connections[h] = struct{}{}
+	return h, nil
 }
 
-func (b *Bridge) untrack(sessionID string, connection *activeConnection) {
+func (b *Bridge) unregister(sessionID string, h *handler) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	connections := b.active[sessionID]
-	delete(connections, connection)
+	connections := b.handlers[sessionID]
+	delete(connections, h)
 	if len(connections) == 0 {
-		delete(b.active, sessionID)
+		delete(b.handlers, sessionID)
 	}
 }
 
-// CloseSession cancels every active WebSocket associated with sessionID. The
-// bridge handlers close both directions and release their leases on exit.
+// CloseSession fences new registrations for sessionID, cancels every active
+// handler and waits for those handlers to release their leases.
 func (b *Bridge) CloseSession(sessionID string) {
+	if sessionID == "" {
+		return
+	}
 	b.mu.Lock()
-	var cancels []context.CancelFunc
-	for connection := range b.active[sessionID] {
-		cancels = append(cancels, connection.cancel)
+	now := time.Now()
+	b.pruneClosedSessionsLocked(now)
+	if !b.closed {
+		b.closedSessions[sessionID] = now.Add(sessionFenceTTL)
 	}
+	handlers := b.handlersForSessionLocked(sessionID)
 	b.mu.Unlock()
-	for _, cancel := range cancels {
-		cancel()
-	}
+
+	cancelHandlers(handlers)
+	waitHandlers(handlers)
 }
 
-// ActiveSessionIDs returns the session IDs that currently have an active
-// WebSocket bridge.
+// ActiveSessionIDs returns the session IDs that currently have a VNC
+// WebSocket handler, including connections still between the lease and the
+// browser upgrade.
 func (b *Bridge) ActiveSessionIDs() []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	ids := make([]string, 0, len(b.active))
-	for id := range b.active {
+	ids := make([]string, 0, len(b.handlers))
+	for id := range b.handlers {
 		ids = append(ids, id)
 	}
 	return ids
 }
 
-// CloseAll cancels every active WebSocket bridge. It is used during clean
+// CloseAll closes the bridge to new handlers, cancels every active handler and
+// waits for them to exit and release their leases. It is used during clean
 // shutdown.
 func (b *Bridge) CloseAll() {
 	b.mu.Lock()
-	var cancels []context.CancelFunc
-	for _, connections := range b.active {
-		for connection := range connections {
-			cancels = append(cancels, connection.cancel)
+	b.closed = true
+	var handlers []*handler
+	for _, connections := range b.handlers {
+		for h := range connections {
+			handlers = append(handlers, h)
 		}
 	}
 	b.mu.Unlock()
-	for _, cancel := range cancels {
-		cancel()
+
+	cancelHandlers(handlers)
+	waitHandlers(handlers)
+}
+
+func (b *Bridge) handlersForSessionLocked(sessionID string) []*handler {
+	connections := b.handlers[sessionID]
+	handlers := make([]*handler, 0, len(connections))
+	for h := range connections {
+		handlers = append(handlers, h)
 	}
+	return handlers
+}
+
+func (b *Bridge) pruneClosedSessionsLocked(now time.Time) {
+	for id, expires := range b.closedSessions {
+		if !now.Before(expires) {
+			delete(b.closedSessions, id)
+		}
+	}
+}
+
+func cancelHandlers(handlers []*handler) {
+	for _, h := range handlers {
+		h.cancel()
+	}
+}
+
+func waitHandlers(handlers []*handler) {
+	for _, h := range handlers {
+		<-h.done
+	}
+}
+
+func (b *Bridge) closedStatus(sessionID string) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return http.StatusServiceUnavailable
+	}
+	b.pruneClosedSessionsLocked(time.Now())
+	if _, ok := b.closedSessions[sessionID]; ok {
+		return http.StatusForbidden
+	}
+	return 0
 }

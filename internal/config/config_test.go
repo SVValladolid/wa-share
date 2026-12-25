@@ -97,6 +97,18 @@ func TestLoadValidatesGoogleAuthorizationConfig(t *testing.T) {
 			want:     "WA_SHARE_GOOGLE_GROUP_CACHE_TTL must be greater than zero",
 		},
 		{
+			name:     "cache TTL below minimum",
+			variable: "WA_SHARE_GOOGLE_GROUP_CACHE_TTL",
+			value:    "4s",
+			want:     "WA_SHARE_GOOGLE_GROUP_CACHE_TTL must be between 5s and 5m",
+		},
+		{
+			name:     "cache TTL above maximum",
+			variable: "WA_SHARE_GOOGLE_GROUP_CACHE_TTL",
+			value:    "6m",
+			want:     "WA_SHARE_GOOGLE_GROUP_CACHE_TTL must be between 5s and 5m",
+		},
+		{
 			name:     "invalid recheck interval",
 			variable: "WA_SHARE_GOOGLE_RECHECK_INTERVAL",
 			value:    "later",
@@ -107,6 +119,18 @@ func TestLoadValidatesGoogleAuthorizationConfig(t *testing.T) {
 			variable: "WA_SHARE_GOOGLE_RECHECK_INTERVAL",
 			value:    "0s",
 			want:     "WA_SHARE_GOOGLE_RECHECK_INTERVAL must be greater than zero",
+		},
+		{
+			name:     "recheck interval below minimum",
+			variable: "WA_SHARE_GOOGLE_RECHECK_INTERVAL",
+			value:    "4s",
+			want:     "WA_SHARE_GOOGLE_RECHECK_INTERVAL must be between 5s and 5m",
+		},
+		{
+			name:     "recheck interval above maximum",
+			variable: "WA_SHARE_GOOGLE_RECHECK_INTERVAL",
+			value:    "6m",
+			want:     "WA_SHARE_GOOGLE_RECHECK_INTERVAL must be between 5s and 5m",
 		},
 	}
 

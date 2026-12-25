@@ -3,11 +3,13 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -27,12 +29,37 @@ const (
 type fakeGroupDirectory struct {
 	mu      sync.Mutex
 	members map[string][]string
+	err     error
+	calls   int
+
+	blockNext    bool
+	blockStarted chan struct{}
+	blockRelease chan struct{}
 }
 
 func (f *fakeGroupDirectory) ListGroupMemberEmails(_ context.Context, group string) ([]string, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]string(nil), f.members[group]...), nil
+	f.calls++
+	block := f.blockNext
+	if block {
+		f.blockNext = false
+	}
+	started := f.blockStarted
+	release := f.blockRelease
+	f.blockStarted = nil
+	f.blockRelease = nil
+	members := append([]string(nil), f.members[group]...)
+	err := f.err
+	f.mu.Unlock()
+
+	if block {
+		if started != nil {
+			close(started)
+		}
+		// Intentionally ignore the context to model a hung directory/token call.
+		<-release
+	}
+	return members, err
 }
 
 func (f *fakeGroupDirectory) setMembers(group string, members []string) {
@@ -41,12 +68,37 @@ func (f *fakeGroupDirectory) setMembers(group string, members []string) {
 	f.members[group] = members
 }
 
+func (f *fakeGroupDirectory) setError(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.err = err
+}
+
+func (f *fakeGroupDirectory) callCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+func (f *fakeGroupDirectory) armBlock() (<-chan struct{}, func()) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	f.mu.Lock()
+	f.blockNext = true
+	f.blockStarted = started
+	f.blockRelease = release
+	f.mu.Unlock()
+	return started, func() { once.Do(func() { close(release) }) }
+}
+
 type testEnv struct {
-	serverURL string
-	auth      *auth.Service
-	leases    *lease.Manager
-	bridge    *vnc.Bridge
-	app       *Server
+	serverURL    string
+	auth         *auth.Service
+	leases       *lease.Manager
+	bridge       *vnc.Bridge
+	app          *Server
+	downloadsDir string
 }
 
 func newTestEnv(t *testing.T, directory auth.GroupMembershipSource, recheck, sessionTTL time.Duration) *testEnv {
@@ -54,15 +106,18 @@ func newTestEnv(t *testing.T, directory auth.GroupMembershipSource, recheck, ses
 	service := newTestAuthService(t, sessionTTL)
 	leases := lease.New()
 	bridge := vnc.New(startFakeVNC(t), leases, time.Minute, time.Second)
-	downloads, err := os.OpenRoot(t.TempDir())
+
+	downloadsDir := t.TempDir()
+	downloads, err := os.OpenRoot(downloadsDir)
 	if err != nil {
 		t.Fatalf("open downloads root: %v", err)
 	}
 	t.Cleanup(func() { _ = downloads.Close() })
 
 	authorizer, err := auth.NewGroupAuthorizer(directory, auth.GroupAuthorizerConfig{
-		Groups:   []string{testAllowedGroup},
-		CacheTTL: time.Hour,
+		Groups:        []string{testAllowedGroup},
+		CacheTTL:      time.Hour,
+		SourceTimeout: 200 * time.Millisecond,
 	})
 	if err != nil {
 		t.Fatalf("NewGroupAuthorizer: %v", err)
@@ -81,11 +136,12 @@ func newTestEnv(t *testing.T, directory auth.GroupMembershipSource, recheck, ses
 	httpServer := httptest.NewServer(app.Routes())
 	t.Cleanup(httpServer.Close)
 	return &testEnv{
-		serverURL: httpServer.URL,
-		auth:      service,
-		leases:    leases,
-		bridge:    bridge,
-		app:       app,
+		serverURL:    httpServer.URL,
+		auth:         service,
+		leases:       leases,
+		bridge:       bridge,
+		app:          app,
+		downloadsDir: downloadsDir,
 	}
 }
 
@@ -201,15 +257,9 @@ func startMonitor(t *testing.T, env *testEnv) {
 	})
 }
 
-func TestActiveWebSocketRevokedWhenAuthorizationIsDenied(t *testing.T) {
-	directory := &fakeGroupDirectory{members: map[string][]string{
-		testAllowedGroup: {testUserEmail},
-	}}
-	env := newTestEnv(t, directory, 20*time.Millisecond, time.Hour)
-	identity := auth.Identity{Subject: "subject-1", Email: testUserEmail, Name: "Test User"}
+func connectTestWebSocket(t *testing.T, env *testEnv, identity auth.Identity) (*http.Cookie, *websocket.Conn) {
+	t.Helper()
 	cookie := startTestSession(t, env.auth, identity)
-	startMonitor(t, env)
-
 	headers := http.Header{}
 	headers.Set("Cookie", cookie.String())
 	headers.Set("Origin", env.serverURL)
@@ -220,7 +270,6 @@ func TestActiveWebSocketRevokedWhenAuthorizationIsDenied(t *testing.T) {
 		t.Fatalf("dial WebSocket: %v (response: %v)", err, response)
 	}
 	t.Cleanup(func() { _ = conn.CloseNow() })
-
 	waitFor(t, 2*time.Second, func() bool {
 		for _, sessionID := range env.bridge.ActiveSessionIDs() {
 			if sessionID == cookie.Value {
@@ -229,29 +278,88 @@ func TestActiveWebSocketRevokedWhenAuthorizationIsDenied(t *testing.T) {
 		}
 		return false
 	})
-	if current, busy := env.leases.Current(); !busy || current.Holder.Email != testUserEmail {
-		t.Fatalf("lease = %+v, %v; want held by %s", current, busy, testUserEmail)
-	}
+	return cookie, conn
+}
 
-	directory.setMembers(testAllowedGroup, nil)
-
-	readCtx, cancelRead := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancelRead()
-	if _, _, err := conn.Read(readCtx); err == nil {
-		t.Fatal("active WebSocket stayed open after authorization was denied")
+func assertLeaseHeld(t *testing.T, env *testEnv, email string) {
+	t.Helper()
+	current, busy := env.leases.Current()
+	if !busy || current.Holder.Email != email {
+		t.Fatalf("lease = %+v, %v; want held by %s", current, busy, email)
 	}
+}
+
+func waitForLeaseRelease(t *testing.T, env *testEnv) {
+	t.Helper()
 	waitFor(t, 5*time.Second, func() bool {
 		_, busy := env.leases.Current()
 		return !busy
 	})
+}
+
+// assertWebSocketClosed fails if the read times out; a timeout is not evidence
+// that revocation closed the connection.
+func assertWebSocketClosed(t *testing.T, conn *websocket.Conn) {
+	t.Helper()
+	readCtx, cancelRead := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelRead()
+	_, _, err := conn.Read(readCtx)
+	if err == nil {
+		t.Fatal("WebSocket stayed open")
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		t.Fatalf("WebSocket was not closed before the read timeout: %v", err)
+	}
+}
+
+func requestWithSession(t *testing.T, method, url string, cookie *http.Cookie, accept string) (*http.Response, string) {
+	t.Helper()
+	req, err := http.NewRequest(method, url, nil)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	if cookie != nil {
+		req.AddCookie(cookie)
+	}
+	if accept != "" {
+		req.Header.Set("Accept", accept)
+	}
+	response, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, url, err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatalf("read response body: %v", err)
+	}
+	return response, string(body)
+}
+
+func TestActiveWebSocketRevokedWhenAuthorizationIsDenied(t *testing.T) {
+	directory := &fakeGroupDirectory{members: map[string][]string{
+		testAllowedGroup: {testUserEmail},
+	}}
+	env := newTestEnv(t, directory, 20*time.Millisecond, time.Hour)
+	startMonitor(t, env)
+	cookie, conn := connectTestWebSocket(t, env, auth.Identity{Subject: "subject-1", Email: testUserEmail, Name: "Test User"})
+	assertLeaseHeld(t, env, testUserEmail)
+
+	directory.setMembers(testAllowedGroup, nil)
+
+	assertWebSocketClosed(t, conn)
+	waitForLeaseRelease(t, env)
 	if sessions := env.auth.ListSessions(); len(sessions) != 0 {
 		t.Fatalf("sessions after revocation = %d, want 0", len(sessions))
 	}
 
 	// The invalidated session must not be able to open a new WebSocket.
-	dialCtx2, cancelDial2 := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancelDial2()
-	newConn, newResponse, err := websocket.Dial(dialCtx2, websocketURL(env.serverURL), &websocket.DialOptions{HTTPHeader: headers})
+	headers := http.Header{}
+	headers.Set("Cookie", cookie.String())
+	headers.Set("Origin", env.serverURL)
+	dialCtx, cancelDial := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelDial()
+	newConn, newResponse, err := websocket.Dial(dialCtx, websocketURL(env.serverURL), &websocket.DialOptions{HTTPHeader: headers})
 	if err == nil {
 		newConn.CloseNow()
 		t.Fatal("new WebSocket with an invalidated session was accepted")
@@ -266,32 +374,123 @@ func TestActiveWebSocketRevokedWhenSessionExpires(t *testing.T) {
 		testAllowedGroup: {testUserEmail},
 	}}
 	env := newTestEnv(t, directory, 20*time.Millisecond, time.Second)
-	cookie := startTestSession(t, env.auth, auth.Identity{Subject: "subject-3", Email: testUserEmail})
 	startMonitor(t, env)
+	_, conn := connectTestWebSocket(t, env, auth.Identity{Subject: "subject-3", Email: testUserEmail})
 
+	assertWebSocketClosed(t, conn)
+	waitForLeaseRelease(t, env)
+	if sessions := env.auth.ListSessions(); len(sessions) != 0 {
+		t.Fatalf("sessions after expiry = %d, want 0", len(sessions))
+	}
+}
+
+func TestWebSocketFreshCheckRejectsRemovedMemberWithPrimedCache(t *testing.T) {
+	directory := &fakeGroupDirectory{members: map[string][]string{
+		testAllowedGroup: {testUserEmail},
+	}}
+	env := newTestEnv(t, directory, time.Minute, time.Hour)
+	cookie := startTestSession(t, env.auth, auth.Identity{Subject: "subject-4", Email: testUserEmail})
+
+	// Prime the positive authorization cache through an ordinary request.
+	response, _ := requestWithSession(t, http.MethodGet, env.serverURL+"/", cookie, "text/html")
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("initial GET / = %d, want 200", response.StatusCode)
+	}
+	directory.setMembers(testAllowedGroup, nil)
+	response, _ = requestWithSession(t, http.MethodGet, env.serverURL+"/", cookie, "text/html")
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("cached GET / after removal = %d, want 200 within cache TTL", response.StatusCode)
+	}
+
+	// No monitor is running. The new WebSocket must still perform a fresh
+	// check, reject the removed member, invalidate the session and not take
+	// the lease.
 	headers := http.Header{}
 	headers.Set("Cookie", cookie.String())
 	headers.Set("Origin", env.serverURL)
 	dialCtx, cancelDial := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancelDial()
-	conn, response, err := websocket.Dial(dialCtx, websocketURL(env.serverURL), &websocket.DialOptions{HTTPHeader: headers})
-	if err != nil {
-		t.Fatalf("dial WebSocket: %v (response: %v)", err, response)
+	conn, dialResponse, err := websocket.Dial(dialCtx, websocketURL(env.serverURL), &websocket.DialOptions{HTTPHeader: headers})
+	if err == nil {
+		conn.CloseNow()
+		t.Fatal("new WebSocket with a removed member was accepted")
 	}
-	t.Cleanup(func() { _ = conn.CloseNow() })
-
-	readCtx, cancelRead := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancelRead()
-	if _, _, err := conn.Read(readCtx); err == nil {
-		t.Fatal("active WebSocket stayed open after the session expired")
+	if dialResponse == nil || dialResponse.StatusCode != http.StatusForbidden {
+		t.Fatalf("new WebSocket response = %v, want HTTP 403", dialResponse)
 	}
-	waitFor(t, 2*time.Second, func() bool {
-		_, busy := env.leases.Current()
-		return !busy
-	})
+	if _, busy := env.leases.Current(); busy {
+		t.Fatal("lease was acquired for a removed member")
+	}
 	if sessions := env.auth.ListSessions(); len(sessions) != 0 {
-		t.Fatalf("sessions after expiry = %d, want 0", len(sessions))
+		t.Fatalf("sessions after fresh denial = %d, want 0", len(sessions))
 	}
+}
+
+func TestDirectoryErrorRevokesActiveSessionAndMonitorContinues(t *testing.T) {
+	directory := &fakeGroupDirectory{members: map[string][]string{
+		testAllowedGroup: {testUserEmail},
+	}}
+	env := newTestEnv(t, directory, 20*time.Millisecond, time.Hour)
+	startMonitor(t, env)
+	_, conn := connectTestWebSocket(t, env, auth.Identity{Subject: "subject-5", Email: testUserEmail})
+	assertLeaseHeld(t, env, testUserEmail)
+
+	directory.setError(errors.New("directory unavailable"))
+
+	assertWebSocketClosed(t, conn)
+	waitForLeaseRelease(t, env)
+	if sessions := env.auth.ListSessions(); len(sessions) != 0 {
+		t.Fatalf("sessions after directory error = %d, want 0", len(sessions))
+	}
+
+	// The monitor must keep ticking after a failed cycle.
+	directory.setError(nil)
+	_, conn2 := connectTestWebSocket(t, env, auth.Identity{Subject: "subject-6", Email: testUserEmail})
+	assertLeaseHeld(t, env, testUserEmail)
+	before := directory.callCount()
+	waitFor(t, 2*time.Second, func() bool { return directory.callCount() > before })
+	waitFor(t, 2*time.Second, func() bool { return directory.callCount() > before+1 })
+	assertLeaseHeld(t, env, testUserEmail)
+
+	directory.setMembers(testAllowedGroup, nil)
+	assertWebSocketClosed(t, conn2)
+	waitForLeaseRelease(t, env)
+}
+
+func TestMonitorContinuesAfterBlockingSource(t *testing.T) {
+	directory := &fakeGroupDirectory{members: map[string][]string{
+		testAllowedGroup: {testUserEmail},
+	}}
+	env := newTestEnv(t, directory, 20*time.Millisecond, time.Hour)
+	startMonitor(t, env)
+	_, conn := connectTestWebSocket(t, env, auth.Identity{Subject: "subject-7", Email: testUserEmail})
+	assertLeaseHeld(t, env, testUserEmail)
+
+	started, releaseBlocked := directory.armBlock()
+	t.Cleanup(releaseBlocked)
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("monitor did not call the blocking directory source")
+	}
+
+	assertWebSocketClosed(t, conn)
+	waitForLeaseRelease(t, env)
+	if sessions := env.auth.ListSessions(); len(sessions) != 0 {
+		t.Fatalf("sessions after blocked lookup = %d, want 0", len(sessions))
+	}
+	releaseBlocked()
+
+	// Later cycles must still be able to revalidate a new connection.
+	_, conn2 := connectTestWebSocket(t, env, auth.Identity{Subject: "subject-8", Email: testUserEmail})
+	assertLeaseHeld(t, env, testUserEmail)
+	before := directory.callCount()
+	waitFor(t, 2*time.Second, func() bool { return directory.callCount() > before })
+	assertLeaseHeld(t, env, testUserEmail)
+
+	directory.setMembers(testAllowedGroup, nil)
+	assertWebSocketClosed(t, conn2)
+	waitForLeaseRelease(t, env)
 }
 
 func TestWebSocketRequiresCurrentAuthorization(t *testing.T) {
@@ -313,5 +512,33 @@ func TestWebSocketRequiresCurrentAuthorization(t *testing.T) {
 	}
 	if _, busy := env.leases.Current(); busy {
 		t.Fatal("lease was acquired for a non-member")
+	}
+}
+
+func TestDownloadsExcludeHiddenAndPartialFiles(t *testing.T) {
+	directory := &fakeGroupDirectory{members: map[string][]string{
+		testAllowedGroup: {testUserEmail},
+	}}
+	env := newTestEnv(t, directory, time.Minute, time.Hour)
+	for name, contents := range map[string]string{
+		"ok.txt":             "ok",
+		".hidden":            "hidden",
+		"partial.crdownload": "partial",
+	} {
+		if err := os.WriteFile(filepath.Join(env.downloadsDir, name), []byte(contents), 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	cookie := startTestSession(t, env.auth, auth.Identity{Subject: "subject-9", Email: testUserEmail})
+
+	response, body := requestWithSession(t, http.MethodGet, env.serverURL+"/downloads/ok.txt", cookie, "")
+	if response.StatusCode != http.StatusOK || body != "ok" {
+		t.Fatalf("GET visible download = %d %q, want 200 ok", response.StatusCode, body)
+	}
+	for _, name := range []string{".hidden", "partial.crdownload"} {
+		response, _ := requestWithSession(t, http.MethodGet, env.serverURL+"/downloads/"+name, cookie, "")
+		if response.StatusCode != http.StatusNotFound {
+			t.Fatalf("GET %s = %d, want 404", name, response.StatusCode)
+		}
 	}
 }

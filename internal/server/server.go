@@ -20,7 +20,7 @@ import (
 
 type Dependencies struct {
 	Auth       *auth.Service
-	Authorizer auth.Authorizer
+	Authorizer auth.ServerAuthorizer
 	Lease      *lease.Manager
 	Bridge     *vnc.Bridge
 	Downloads  *os.Root
@@ -31,14 +31,25 @@ type Dependencies struct {
 
 type Server struct {
 	auth       *auth.Service
-	authorizer auth.Authorizer
+	authorizer auth.ServerAuthorizer
 	lease      *lease.Manager
 	bridge     *vnc.Bridge
 	downloads  *os.Root
 	novnc      fs.FS
 	templates  *template.Template
 	recheck    time.Duration
+	// revalidateTimeout bounds one revalidation cycle.
+	revalidateTimeout time.Duration
 }
+
+const (
+	// authorizationCheckTimeout bounds one request authorization decision,
+	// including a cached check that misses and has to call the directory.
+	authorizationCheckTimeout = 30 * time.Second
+	// maxRevalidationTimeout keeps a slow directory cycle below the configured
+	// recheck interval while still allowing several group lookups.
+	maxRevalidationTimeout = 30 * time.Second
+)
 
 type viewerData struct {
 	Busy         bool
@@ -58,6 +69,10 @@ func New(deps Dependencies) (*Server, error) {
 	if deps.RecheckInterval <= 0 {
 		return nil, errors.New("session recheck interval must be greater than zero")
 	}
+	revalidateTimeout := deps.RecheckInterval
+	if revalidateTimeout > maxRevalidationTimeout {
+		revalidateTimeout = maxRevalidationTimeout
+	}
 
 	templates, err := template.ParseFS(web.FS, "templates/*.html")
 	if err != nil {
@@ -69,14 +84,15 @@ func New(deps Dependencies) (*Server, error) {
 	}
 
 	return &Server{
-		auth:       deps.Auth,
-		authorizer: deps.Authorizer,
-		lease:      deps.Lease,
-		bridge:     deps.Bridge,
-		downloads:  deps.Downloads,
-		novnc:      novnc,
-		templates:  templates,
-		recheck:    deps.RecheckInterval,
+		auth:              deps.Auth,
+		authorizer:        deps.Authorizer,
+		lease:             deps.Lease,
+		bridge:            deps.Bridge,
+		downloads:         deps.Downloads,
+		novnc:             novnc,
+		templates:         templates,
+		recheck:           deps.RecheckInterval,
+		revalidateTimeout: revalidateTimeout,
 	}, nil
 }
 
@@ -111,7 +127,7 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	authorized, err := s.authorizer.Authorize(r.Context(), identity)
+	authorized, err := s.authorize(r.Context(), identity)
 	if err != nil {
 		log.Printf("auth: group authorization failed for %s: %v", identity.Email, err)
 		http.Error(w, "authorization unavailable", http.StatusServiceUnavailable)
@@ -138,7 +154,7 @@ func (s *Server) requireAuthorized(next http.Handler) http.Handler {
 			return
 		}
 
-		authorized, err := s.authorizer.Authorize(r.Context(), session.Identity)
+		authorized, err := s.authorize(r.Context(), session.Identity)
 		if err != nil {
 			log.Printf("auth: group authorization failed for %s: %v", session.Identity.Email, err)
 			http.Error(w, "authorization unavailable", http.StatusServiceUnavailable)
@@ -191,7 +207,7 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 
 	// A WebSocket is long-lived, so verify membership without using the
 	// request cache before upgrading.
-	authorized, err := authorizeFresh(r.Context(), s.authorizer, identity)
+	authorized, err := s.authorizeFresh(r.Context(), identity)
 	if err != nil {
 		log.Printf("auth: group authorization failed for %s: %v", identity.Email, err)
 		http.Error(w, "authorization unavailable", http.StatusServiceUnavailable)
@@ -206,9 +222,18 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 	s.bridge.ServeWS(w, r, lease.Holder{Name: identity.DisplayName(), Email: identity.Email}, sessionID)
 }
 
-// MonitorSessions revalidates active sessions at RecheckInterval until ctx is
-// canceled. A denied, expired or unverifiable session is invalidated and its
-// active VNC connections are closed.
+// MonitorSessions revalidates sessions with active VNC bridges at
+// RecheckInterval until ctx is canceled. Each cycle refreshes every allowed
+// group once and evaluates all active identities against that fresh snapshot.
+// A denied, expired or unverifiable session is invalidated and its active VNC
+// connections are closed.
+//
+// Idle sessions are not checked here; they are checked on their next request,
+// which may use the group cache for at most its TTL. The active revocation
+// window is therefore up to RecheckInterval plus one cycle bounded by
+// min(RecheckInterval, 30s), while an idle session's decision can be up to the
+// group cache TTL stale before its next request. A new WebSocket always
+// performs a fresh check.
 func (s *Server) MonitorSessions(ctx context.Context) {
 	ticker := time.NewTicker(s.recheck)
 	defer ticker.Stop()
@@ -217,7 +242,9 @@ func (s *Server) MonitorSessions(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			s.revalidateSessions(ctx)
+			cycleCtx, cancel := context.WithTimeout(ctx, s.revalidateTimeout)
+			s.revalidateSessions(cycleCtx)
+			cancel()
 		}
 	}
 }
@@ -229,46 +256,61 @@ func (s *Server) CloseConnections() {
 
 func (s *Server) revalidateSessions(ctx context.Context) {
 	sessions := s.auth.ListSessions()
-	valid := make(map[string]struct{}, len(sessions))
+	byID := make(map[string]auth.Session, len(sessions))
 	for _, ref := range sessions {
-		authorized, err := authorizeFresh(ctx, s.authorizer, ref.Session.Identity)
-		if err != nil {
-			log.Printf("auth: session revalidation failed for %s: %v", ref.Session.Identity.Email, err)
+		byID[ref.ID] = ref.Session
+	}
+
+	// Only sessions with an active VNC handler need a fresh directory check.
+	// Expired or invalidated sessions are already gone from the session store
+	// and their bridges are closed instead.
+	var refs []auth.SessionRef
+	for _, sessionID := range s.bridge.ActiveSessionIDs() {
+		if session, ok := byID[sessionID]; ok {
+			refs = append(refs, auth.SessionRef{ID: sessionID, Session: session})
+			continue
+		}
+		if _, ok := s.auth.SessionByID(sessionID); ok {
+			// The session was created after the snapshot. Its WebSocket just
+			// passed a fresh check; leave it for the next cycle.
+			continue
+		}
+		s.bridge.CloseSession(sessionID)
+	}
+	if len(refs) == 0 {
+		return
+	}
+
+	if err := ctx.Err(); err != nil {
+		for _, ref := range refs {
+			s.revokeSession(ref.ID, ref.Session.Identity, "revalidation deadline exceeded")
+		}
+		return
+	}
+
+	identities := make([]auth.Identity, len(refs))
+	for i, ref := range refs {
+		identities[i] = ref.Session.Identity
+	}
+	decisions := s.authorizer.AuthorizeFreshBatch(ctx, identities)
+	for i, ref := range refs {
+		if i >= len(decisions) {
 			s.revokeSession(ref.ID, ref.Session.Identity, "authorization unavailable")
 			continue
 		}
-		if !authorized {
+		decision := decisions[i]
+		if err := ctx.Err(); err != nil && !decision.Allowed {
+			s.revokeSession(ref.ID, ref.Session.Identity, "revalidation deadline exceeded")
+			continue
+		}
+		if decision.Err != nil {
+			log.Printf("auth: session revalidation failed for %s: %v", ref.Session.Identity.Email, decision.Err)
+			s.revokeSession(ref.ID, ref.Session.Identity, "authorization unavailable")
+			continue
+		}
+		if !decision.Allowed {
 			s.revokeSession(ref.ID, ref.Session.Identity, "authorization denied")
-			continue
 		}
-		valid[ref.ID] = struct{}{}
-	}
-
-	// Close connections whose session is gone. This also catches a WebSocket
-	// that passed the middleware just before its session was invalidated but
-	// registered after the invalidation had closed existing connections.
-	for _, sessionID := range s.bridge.ActiveSessionIDs() {
-		session, exists := s.auth.SessionByID(sessionID)
-		if !exists {
-			s.bridge.CloseSession(sessionID)
-			continue
-		}
-		if _, ok := valid[sessionID]; ok {
-			continue
-		}
-		// The session was created after the snapshot above. Revalidate it
-		// before deciding whether its new connection may stay.
-		authorized, err := authorizeFresh(ctx, s.authorizer, session.Identity)
-		if err != nil {
-			log.Printf("auth: session revalidation failed for %s: %v", session.Identity.Email, err)
-			s.revokeSession(sessionID, session.Identity, "authorization unavailable")
-			continue
-		}
-		if !authorized {
-			s.revokeSession(sessionID, session.Identity, "authorization denied")
-			continue
-		}
-		valid[sessionID] = struct{}{}
 	}
 }
 
@@ -281,11 +323,16 @@ func (s *Server) revokeSession(sessionID string, identity auth.Identity, reason 
 	log.Printf("auth: invalidated session for %s: %s", identity.Email, reason)
 }
 
-func authorizeFresh(ctx context.Context, authorizer auth.Authorizer, identity auth.Identity) (bool, error) {
-	if fresh, ok := authorizer.(auth.FreshAuthorizer); ok {
-		return fresh.AuthorizeFresh(ctx, identity)
-	}
-	return authorizer.Authorize(ctx, identity)
+func (s *Server) authorize(ctx context.Context, identity auth.Identity) (bool, error) {
+	checkCtx, cancel := context.WithTimeout(ctx, authorizationCheckTimeout)
+	defer cancel()
+	return s.authorizer.Authorize(checkCtx, identity)
+}
+
+func (s *Server) authorizeFresh(ctx context.Context, identity auth.Identity) (bool, error) {
+	checkCtx, cancel := context.WithTimeout(ctx, authorizationCheckTimeout)
+	defer cancel()
+	return s.authorizer.AuthorizeFresh(checkCtx, identity)
 }
 
 func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name string, data any) {

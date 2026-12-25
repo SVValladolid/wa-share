@@ -31,6 +31,37 @@ type Authorizer interface {
 	Authorize(ctx context.Context, identity Identity) (bool, error)
 }
 
+// FreshAuthorizer can bypass its cache for security-sensitive checks such as a
+// new WebSocket connection.
+type FreshAuthorizer interface {
+	AuthorizeFresh(ctx context.Context, identity Identity) (bool, error)
+}
+
+// FreshDecision is the outcome of one identity in a fresh batch check.
+type FreshDecision struct {
+	Allowed bool
+	Err     error
+}
+
+// BatchFreshAuthorizer checks a set of identities against one fresh membership
+// snapshot. The returned slice is aligned with identities. Per-identity errors
+// must be treated as a denial.
+type BatchFreshAuthorizer interface {
+	AuthorizeFreshBatch(ctx context.Context, identities []Identity) []FreshDecision
+}
+
+// ServerAuthorizer is the full authorizer contract required by the HTTP server.
+// Fresh single and batch checks are mandatory: there is no fallback to the
+// cached Authorize method for WebSockets or active-session revalidation.
+type ServerAuthorizer interface {
+	Authorizer
+	FreshAuthorizer
+	BatchFreshAuthorizer
+}
+
+// AuthorizerFunc adapts a cached-only authorization function. It does not
+// satisfy ServerAuthorizer and therefore cannot be used for WebSocket checks
+// or active-session revalidation.
 type AuthorizerFunc func(ctx context.Context, identity Identity) (bool, error)
 
 func (f AuthorizerFunc) Authorize(ctx context.Context, identity Identity) (bool, error) {

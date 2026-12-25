@@ -74,11 +74,10 @@ func (s *sessionStore) list() []SessionRef {
 	return refs
 }
 
-// StartSession stores a new server-side session and sets its cookie.
-//
-// TODO(extension): support revocation, logout, session persistence across
-// restarts and a periodic expiry sweep. The in-memory store is intentionally
-// only sufficient for the compileable skeleton.
+// StartSession stores a new server-side session and sets its cookie. Sessions
+// are still in memory: persistence across restarts and logout remain extension
+// points, while revocation and expiry pruning are handled by the server and
+// session store.
 func (s *Service) StartSession(w http.ResponseWriter, identity Identity) {
 	sid := rand.Text()
 	s.sessions.put(sid, Session{

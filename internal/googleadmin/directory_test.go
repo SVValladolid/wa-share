@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -36,6 +37,10 @@ func TestListGroupMemberEmailsUsesDerivedMembershipAndPagination(t *testing.T) {
 			response.Members = []*admin.Member{
 				{Email: "direct@example.org", Type: "USER"},
 				{Email: "nested-group@example.org", Type: "GROUP"},
+				{Email: "empty-type@example.org"},
+				{Email: "customer@example.org", Type: "CUSTOMER"},
+				{Email: "lowercase@example.org", Type: "user"},
+				nil,
 			}
 			response.NextPageToken = "next-page"
 		case "next-page":
@@ -73,7 +78,7 @@ func TestListGroupMemberEmailsUsesDerivedMembershipAndPagination(t *testing.T) {
 	gotRequests := append([]string(nil), requests...)
 	mu.Unlock()
 	if !slices.Equal(gotRequests, []string{"", "next-page"}) {
-		t.Fatalf("page tokens = %v, want empty then next-page", requests)
+		t.Fatalf("page tokens = %v, want empty then next-page", gotRequests)
 	}
 }
 
@@ -93,6 +98,67 @@ func TestListGroupMemberEmailsReturnsDirectoryErrors(t *testing.T) {
 	emails, err := directory.ListGroupMemberEmails(context.Background(), "wa-share-users@example.org")
 	if err == nil {
 		t.Fatal("ListGroupMemberEmails returned nil error for a 403 response")
+	}
+	if emails != nil {
+		t.Fatalf("ListGroupMemberEmails returned members %v on error", emails)
+	}
+}
+
+func newTestDirectory(t *testing.T, handler http.Handler) *Directory {
+	t.Helper()
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	service, err := admin.NewService(context.Background(), option.WithHTTPClient(server.Client()))
+	if err != nil {
+		t.Fatalf("admin.NewService: %v", err)
+	}
+	service.BasePath = server.URL + "/"
+	return &Directory{service: service}
+}
+
+func TestListGroupMemberEmailsRejectsRepeatedPageToken(t *testing.T) {
+	directory := newTestDirectory(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		response := admin.Members{NextPageToken: "loop"}
+		if r.URL.Query().Get("pageToken") == "loop" {
+			response.NextPageToken = "loop"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(response); err != nil {
+			t.Errorf("encode response: %v", err)
+		}
+	}))
+
+	emails, err := directory.ListGroupMemberEmails(context.Background(), "wa-share-users@example.org")
+	if err == nil {
+		t.Fatal("ListGroupMemberEmails returned nil error for a repeated page token")
+	}
+	if !strings.Contains(err.Error(), "repeated page token") {
+		t.Fatalf("error = %q, want repeated page token", err)
+	}
+	if emails != nil {
+		t.Fatalf("ListGroupMemberEmails returned members %v on error", emails)
+	}
+}
+
+func TestListGroupMemberEmailsEnforcesPageCap(t *testing.T) {
+	directory := newTestDirectory(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		response := admin.Members{NextPageToken: "next"}
+		if r.URL.Query().Get("pageToken") != "" {
+			response.NextPageToken = "next-again"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(response); err != nil {
+			t.Errorf("encode response: %v", err)
+		}
+	}))
+	directory.maxPages = 2
+
+	emails, err := directory.ListGroupMemberEmails(context.Background(), "wa-share-users@example.org")
+	if err == nil {
+		t.Fatal("ListGroupMemberEmails returned nil error when the page cap was exceeded")
+	}
+	if !strings.Contains(err.Error(), "exceeded 2 pages") {
+		t.Fatalf("error = %q, want page cap error", err)
 	}
 	if emails != nil {
 		t.Fatalf("ListGroupMemberEmails returned members %v on error", emails)

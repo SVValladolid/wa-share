@@ -6,12 +6,25 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"strings"
+	"time"
 
+	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
 	admin "google.golang.org/api/admin/directory/v1"
 	"google.golang.org/api/option"
+)
+
+const (
+	// requestTimeout bounds both the OAuth token request and each Admin API
+	// request. The revalidation cycle and per-call timeouts provide additional
+	// bounds above this client.
+	requestTimeout = 15 * time.Second
+	// maxMemberPages bounds a group listing so a broken pagination response
+	// cannot keep the gateway calling the API forever.
+	maxMemberPages = 1000
 )
 
 // GroupReadOnlyScope allows reading group membership only. It must be granted
@@ -22,6 +35,8 @@ const GroupReadOnlyScope = admin.AdminDirectoryGroupReadonlyScope
 // domain-wide delegation impersonating a Workspace admin.
 type Directory struct {
 	service *admin.Service
+	// maxPages is overridable in tests; zero uses maxMemberPages.
+	maxPages int
 }
 
 // NewDirectory creates a Directory client. The credentials file must be a
@@ -48,11 +63,15 @@ func NewDirectory(ctx context.Context, credentialsFile, adminSubject string) (*D
 	// Domain-wide delegation: sign the JWT for the impersonated Workspace admin.
 	jwtConfig.Subject = adminSubject
 
-	service, err := admin.NewService(ctx, option.WithHTTPClient(jwtConfig.Client(ctx)))
+	// The token source and API client both use this context's HTTP client, so
+	// token refreshes and directory requests share the same timeout.
+	httpClient := &http.Client{Timeout: requestTimeout}
+	requestCtx := context.WithValue(ctx, oauth2.HTTPClient, httpClient)
+	service, err := admin.NewService(requestCtx, option.WithHTTPClient(jwtConfig.Client(requestCtx)))
 	if err != nil {
 		return nil, fmt.Errorf("create Google Admin SDK client: %w", err)
 	}
-	return &Directory{service: service}, nil
+	return &Directory{service: service, maxPages: maxMemberPages}, nil
 }
 
 // ListGroupMemberEmails returns the user email addresses in group, including
@@ -70,8 +89,18 @@ func (d *Directory) ListGroupMemberEmails(ctx context.Context, group string) ([]
 	}
 
 	var emails []string
+	maxPages := d.maxPages
+	if maxPages <= 0 {
+		maxPages = maxMemberPages
+	}
 	pageToken := ""
+	visitedTokens := map[string]struct{}{"": {}}
+	pages := 0
 	for {
+		pages++
+		if pages > maxPages {
+			return nil, fmt.Errorf("list members of group %q: exceeded %d pages", group, maxPages)
+		}
 		call := d.service.Members.List(group).
 			IncludeDerivedMembership(true).
 			Context(ctx)
@@ -83,9 +112,12 @@ func (d *Directory) ListGroupMemberEmails(ctx context.Context, group string) ([]
 			return nil, fmt.Errorf("list members of group %q: %w", group, err)
 		}
 		for _, member := range response.Members {
-			// A nested group entry can appear in the result. Only user entries
-			// can match an authenticated identity.
-			if member.Type != "" && !strings.EqualFold(member.Type, "USER") {
+			if member == nil {
+				continue
+			}
+			// A nested group or other non-user entry can appear in the result.
+			// Only an exact USER entry can match an authenticated identity.
+			if member.Type != "USER" {
 				continue
 			}
 			email := strings.TrimSpace(member.Email)
@@ -96,9 +128,10 @@ func (d *Directory) ListGroupMemberEmails(ctx context.Context, group string) ([]
 		if response.NextPageToken == "" {
 			break
 		}
-		if response.NextPageToken == pageToken {
-			return nil, errors.New("Google Admin SDK returned the same page token twice")
+		if _, seen := visitedTokens[response.NextPageToken]; seen {
+			return nil, fmt.Errorf("list members of group %q: repeated page token", group)
 		}
+		visitedTokens[response.NextPageToken] = struct{}{}
 		pageToken = response.NextPageToken
 	}
 	return emails, nil
