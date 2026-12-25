@@ -56,9 +56,10 @@ directories are owned by the rootless service user.
    session cookie.
 
 The OIDC client has generic configuration wiring, but direct Google Workspace
-authentication and authorization is the only supported path; that wiring is not
-a supported broker path. The full flow and the group-lookup methods are
-described in [OIDC authentication and authorization](oidc.md).
+authentication and authorization is the only supported path. The generic
+configuration wiring is not a supported path for other identity providers. The
+full flow and the group-lookup methods are described in
+[OIDC authentication and authorization](oidc.md).
 
 ### Protected requests
 

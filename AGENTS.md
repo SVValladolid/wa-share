@@ -50,8 +50,8 @@ complete one, make it an explicit, documented decision.
 - Use Go 1.26 or newer. Do not drop below the version in `go.mod`.
 - The OIDC client wiring keeps issuer, client and scopes configurable, but
   direct Google Workspace authentication and authorization is the only supported
-  path; no broker may be added. Authentication alone does not grant access; the
-  authorizer is a separate decision.
+  path; do not add alternative identity-provider integrations. Authentication
+  alone does not grant access; the authorizer is a separate decision.
 - The authorization check runs per request in the current skeleton. If you add
   caching, make its TTL explicit, document the revocation delay, and still
   close active VNC connections through the session/authorizer design.
