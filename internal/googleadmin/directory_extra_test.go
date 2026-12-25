@@ -66,13 +66,13 @@ func TestNewDirectoryValidatesInputs(t *testing.T) {
 			name:    "blank credentials file",
 			file:    "  ",
 			subject: "admin@example.org",
-			wantErr: "Google service account credentials file is required",
+			wantErr: "google service account credentials file is required",
 		},
 		{
 			name:    "blank admin subject",
 			file:    "/does/not/exist.json",
 			subject: "   ",
-			wantErr: "Google admin subject is required",
+			wantErr: "google admin subject is required",
 		},
 		{
 			name:    "missing credentials file",
@@ -100,7 +100,7 @@ func TestNewDirectoryValidatesInputs(t *testing.T) {
 			if directory != nil || err == nil {
 				t.Fatalf("NewDirectory = %v, %v; want nil directory and error", directory, err)
 			}
-			if !strings.Contains(err.Error(), tc.wantErr) {
+			if !strings.Contains(strings.ToLower(err.Error()), strings.ToLower(tc.wantErr)) {
 				t.Fatalf("NewDirectory error = %q, want it to contain %q", err, tc.wantErr)
 			}
 		})
