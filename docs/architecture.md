@@ -169,5 +169,4 @@ The current skeleton intentionally leaves these open; see
 - Google Workspace group lookup and nested group support.
 - Revocation of active sessions and WebSocket connections.
 - Persistent sessions, logout and background expiry cleanup.
-- Broker group-claim support.
 - Runtime verification of rootless Chromium sandbox settings.

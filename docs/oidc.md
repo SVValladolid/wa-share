@@ -58,8 +58,8 @@ Create a **Web application** OAuth client in the Google Cloud project:
    should reject Accounts outside it.
 
 Google's OIDC ID tokens do **not** contain Google Workspace group membership.
-The group check must call the Directory API (or delegate to a broker; see
-below). Do not treat the `hd` claim as sufficient authorization.
+The group check must call the Directory API. Do not treat the `hd` claim as
+sufficient authorization.
 
 ## Direct group authorization
 
@@ -181,67 +181,6 @@ Never set the development flag for a non-loopback host. The application rejects
 that combination. For a production-like local setup, use Caddy with an internal
 certificate and an HTTPS public URL; see
 [Deployment and local development](deployment.md#local-development).
-
-## Alternative: an OIDC broker
-
-A broker makes the gateway an OIDC client of the broker and leaves Google
-federation and group synchronization to the broker. This changes the trust
-boundary; it is not implemented by the current code.
-
-### Trade-off
-
-Bringing up an Authentik or Keycloak instance, its database/Redis, Google
-federation, group synchronization, an OIDC application and group-claim mapping,
-plus backups and upgrades, is more operational work than the direct path for a
-single application. It can reduce Go code, but active revocation then depends
-on broker synchronization and token/session lifetime. Use a broker only if it is
-already operated or multiple applications need the same federation.
-
-### Authentik path
-
-[Authentik documents a Google Workspace SAML source](https://docs.goauthentik.io/users-sources/sources/social-logins/google/workspace/)
-that can receive and sync group membership; Google's plain OIDC userinfo does
-not include groups. The outline is:
-
-1. Run Authentik as a production service with its database and Redis, and
-   back it up.
-2. In Google Workspace, create a custom SAML application for Authentik and add
-   the group membership attribute. Google
-   [caps the groups sent in one SAML response at 75](https://knowledge.workspace.google.com/admin/apps/about-group-membership-mapping?hl=en),
-   and nested behavior depends on how that mapping is configured.
-3. In Authentik, add the Google Workspace SAML source, map group membership,
-   and synchronize the relevant group. The SAML group claim commonly used by
-   Authentik is `http://schemas.xmlsoap.org/claims/Group`.
-4. Create an OIDC provider/application for wa-share in Authentik and add a
-   groups claim to its scope mapping.
-5. Change the gateway's issuer, client ID and secret to the Authentik
-   application. Disable the Google-specific hosted-domain check or map an
-   equivalent claim.
-6. Extend `auth.Identity` and the token handling to carry the groups claim, and
-   implement an authorizer that checks the configured group(s).
-
-Revocation still needs a revalidation strategy: Authentik learns group changes
-when it synchronizes or a user logs in, and the gateway will not see a change
-until it rechecks. Do not assume the claim is live membership.
-
-### Keycloak path
-
-Keycloak's standard Google identity provider does not expose Google Workspace
-groups. Achieving the same result requires a custom identity-provider mapper or
-extension that reads group membership from Google (potentially using the
-Cloud Identity or Directory API), or a separate group-sync mechanism. That is
-more setup than Authentik's documented SAML source.
-
-### Gateway changes for any broker
-
-- Keep OIDC discovery and the authorization-code/PKCE flow.
-- Accept the broker's issuer and client credentials.
-- Read and validate the broker's groups claim (scope and claim name must be
-  fixed by configuration).
-- Replace the authorizer with a group-claim authorizer; still apply current
-  membership or a refresh policy before granting access.
-- Ensure the broker callback URL is
-  `<WA_SHARE_PUBLIC_URL>/auth/callback`.
 
 ## Current failure behavior
 

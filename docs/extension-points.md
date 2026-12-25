@@ -70,25 +70,7 @@ background expiry sweep and no revocation API.
 logout CSRF is not possible; expired entries do not accumulate; the chosen
 persistence and revocation behavior is documented.
 
-## 4. OIDC broker mode
-
-**Current state:** the OIDC client accepts a configured issuer, but there is no
-group-claim handling or broker-specific trust configuration. The documented
-default is still direct Google authentication plus the admin API.
-
-**Implement, only if a broker is actually adopted:**
-
-- Add configuration for the groups claim and accept the broker's issuer.
-- Extend the identity to carry validated group claims.
-- Implement a claim-based authorizer that still applies a documented
-  revalidation/refresh policy.
-- Update the Quadlets, environment example and [OIDC](oidc.md) instructions.
-
-**Acceptance:** broker group claims are semantically validated and rechecked;
-the Google-specific `hd` rule does not accidentally apply to broker identities;
-the active-session behavior is as strong as the direct path.
-
-## 5. Operations and hardening
+## 4. Operations and hardening
 
 Open operational work, in no required order:
 
@@ -107,7 +89,7 @@ Open operational work, in no required order:
 - Review download retention and cleanup. All authorized members can see every
   file; there is no uploader attribution or per-user isolation.
 
-## 6. noVNC upgrades
+## 5. noVNC upgrades
 
 The vendored application is noVNC 1.7.0. Its JavaScript and CSS are upstream
 files; only the site configuration (`mandatory.json`) is ours.

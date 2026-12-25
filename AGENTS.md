@@ -41,7 +41,6 @@ intentionally incomplete and currently fail closed:
 - Google Workspace group authorization (the placeholder in `cmd/wa-share`).
 - Group lookup caching and revocation of active sessions/connections.
 - Persistent sessions, logout and expiry cleanup.
-- The OIDC-broker alternative described in `docs/oidc.md`.
 
 Do not silently implement these while doing unrelated work. If a change would
 complete one, make it an explicit, documented decision.
