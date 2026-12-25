@@ -1,0 +1,5 @@
+# Debian package versions change with security updates; pinning every apt
+# package in the Containerfiles would make rebuilds fail. DL3008 is therefore
+# disabled rather than pinning package versions.
+ignored:
+  - DL3008

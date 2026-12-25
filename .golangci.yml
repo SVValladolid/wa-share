@@ -1,0 +1,29 @@
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  default: none
+  enable:
+    - errcheck
+    - errorlint
+    - gocritic
+    - govet
+    - ineffassign
+    - misspell
+    - staticcheck
+    - unused
+  exclusions:
+    rules:
+      # Test helpers use deferred Close/CloseNow calls without handling the
+      # error. Production code and all other test errors still run errcheck.
+      - path: _test\.go
+        linters:
+          - errcheck
+        text: 'Error return value of `.*Close(Now)?` is not checked'
+
+formatters:
+  enable:
+    - gofmt
+    - goimports

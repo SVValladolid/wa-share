@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -20,17 +21,26 @@ import (
 
 func main() {
 	log.SetFlags(log.LstdFlags | log.LUTC)
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
 
+func run() (err error) {
 	cfg, err := config.Load()
 	if err != nil {
-		log.Fatalf("configuration: %v", err)
+		return fmt.Errorf("configuration: %w", err)
 	}
 
 	downloads, err := os.OpenRoot(cfg.DownloadsDir)
 	if err != nil {
-		log.Fatalf("open downloads directory %q: %v", cfg.DownloadsDir, err)
+		return fmt.Errorf("open downloads directory %q: %w", cfg.DownloadsDir, err)
 	}
-	defer downloads.Close()
+	defer func() {
+		if closeErr := downloads.Close(); closeErr != nil && err == nil {
+			err = fmt.Errorf("close downloads directory %q: %w", cfg.DownloadsDir, closeErr)
+		}
+	}()
 
 	discoveryCtx, cancelDiscovery := context.WithTimeout(context.Background(), 15*time.Second)
 	authService, err := auth.New(discoveryCtx, auth.Config{
@@ -45,7 +55,7 @@ func main() {
 	})
 	cancelDiscovery()
 	if err != nil {
-		log.Fatalf("configure OIDC: %v", err)
+		return fmt.Errorf("configure OIDC: %w", err)
 	}
 
 	leases := lease.New()
@@ -53,14 +63,14 @@ func main() {
 
 	directory, err := googleadmin.NewDirectory(context.Background(), cfg.Google.CredentialsFile, cfg.Google.AdminSubject)
 	if err != nil {
-		log.Fatalf("configure Google group directory: %v", err)
+		return fmt.Errorf("configure Google group directory: %w", err)
 	}
 	groupAuthorizer, err := auth.NewGroupAuthorizer(directory, auth.GroupAuthorizerConfig{
 		Groups:   cfg.Google.Groups,
 		CacheTTL: cfg.Google.GroupCacheTTL,
 	})
 	if err != nil {
-		log.Fatalf("configure group authorization: %v", err)
+		return fmt.Errorf("configure group authorization: %w", err)
 	}
 	log.Printf("group authorization enabled for %d Google Workspace group(s); cache TTL %s; recheck interval %s",
 		len(cfg.Google.Groups), cfg.Google.GroupCacheTTL, cfg.Google.RecheckInterval)
@@ -74,7 +84,7 @@ func main() {
 		RecheckInterval: cfg.Google.RecheckInterval,
 	})
 	if err != nil {
-		log.Fatalf("construct HTTP server: %v", err)
+		return fmt.Errorf("construct HTTP server: %w", err)
 	}
 
 	httpServer := &http.Server{
@@ -119,6 +129,7 @@ func main() {
 	app.CloseConnections()
 	<-monitorDone
 	if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
-		log.Fatalf("serve: %v", serveErr)
+		return fmt.Errorf("serve: %w", serveErr)
 	}
+	return nil
 }
