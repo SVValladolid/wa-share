@@ -45,6 +45,10 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
+	if strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".crdownload") {
+		http.NotFound(w, r)
+		return
+	}
 	f, err := s.downloads.Open(name)
 	if err != nil {
 		http.NotFound(w, r)
