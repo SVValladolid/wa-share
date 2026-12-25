@@ -20,6 +20,19 @@ type downloadsData struct {
 	Files []File
 }
 
+func isDownloadableName(name string) bool {
+	if name == "" || name == "." || name == ".." {
+		return false
+	}
+	if strings.ContainsAny(name, `/\`) {
+		return false
+	}
+	if strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".crdownload") {
+		return false
+	}
+	return true
+}
+
 func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 	entries, err := fs.ReadDir(s.downloads.FS(), ".")
 	if err != nil {
@@ -30,8 +43,7 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 	for _, e := range entries {
 		info, err := e.Info()
 		n := e.Name()
-		if err != nil || !info.Mode().IsRegular() ||
-			strings.HasPrefix(n, ".") || strings.HasSuffix(n, ".crdownload") {
+		if err != nil || !info.Mode().IsRegular() || !isDownloadableName(n) {
 			continue
 		}
 		files = append(files, File{n, "/downloads/" + url.PathEscape(n),
@@ -45,7 +57,7 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".crdownload") {
+	if !isDownloadableName(name) {
 		http.NotFound(w, r)
 		return
 	}

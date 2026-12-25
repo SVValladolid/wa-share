@@ -529,13 +529,19 @@ func TestDownloadsExcludeHiddenAndPartialFiles(t *testing.T) {
 			t.Fatalf("write %s: %v", name, err)
 		}
 	}
+	if err := os.MkdirAll(filepath.Join(env.downloadsDir, "nested"), 0o700); err != nil {
+		t.Fatalf("create nested directory: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(env.downloadsDir, "nested", ".hidden"), []byte("nested"), 0o600); err != nil {
+		t.Fatalf("write nested hidden file: %v", err)
+	}
 	cookie := startTestSession(t, env.auth, auth.Identity{Subject: "subject-9", Email: testUserEmail})
 
 	response, body := requestWithSession(t, http.MethodGet, env.serverURL+"/downloads/ok.txt", cookie, "")
 	if response.StatusCode != http.StatusOK || body != "ok" {
 		t.Fatalf("GET visible download = %d %q, want 200 ok", response.StatusCode, body)
 	}
-	for _, name := range []string{".hidden", "partial.crdownload"} {
+	for _, name := range []string{".hidden", "partial.crdownload", "nested%2F.hidden"} {
 		response, _ := requestWithSession(t, http.MethodGet, env.serverURL+"/downloads/"+name, cookie, "")
 		if response.StatusCode != http.StatusNotFound {
 			t.Fatalf("GET %s = %d, want 404", name, response.StatusCode)
