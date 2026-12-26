@@ -1,8 +1,9 @@
 # Extension points
 
 Direct Google Workspace group authorization, group caching and active VNC
-bridge revocation are implemented. This file tracks what remains open and which
-trade-offs have been deliberately accepted.
+bridge revocation are implemented. Unit tests, CI, static/style analysis and
+tagged GHCR image publishing are also in place. This file tracks what remains
+open and which trade-offs have been deliberately accepted.
 
 Do not replace a security boundary with a convenience bypass. If you change an
 open item, update the relevant document and keep the fail-closed behavior.
@@ -66,45 +67,29 @@ latency. It is not an authorization bypass.
 **Acceptance:** large groups can be queried predictably; an unavailable or
 non-cooperative source cannot wedge or leak unbounded work; failures still deny.
 
-## 4. OIDC callback and authorization test coverage
-
-**Current state:** the group authorizer, Admin SDK wrapper, cache/revocation
-behavior and bridge lifecycle have fake-based tests. The pre-existing OIDC
-callback path (state/nonce/PKCE, token exchange, ID-token validation, cookie
-issuance) still lacks dedicated tests. WebSocket fresh-check and lease tests
-exist.
-
-**Implement:**
-
-- Add an end-to-end callback test with a local fake OIDC provider (discovery,
-  token endpoint and JWKS): state/nonce/PKCE mismatch, expired/invalid token,
-  wrong audience, unverified email, hosted-domain mismatch and success.
-- Keep the success and failure paths fail-closed and cover session issuance.
-
-**Acceptance:** the tests fail if the state/nonce/PKCE checks, signature
-verification or audience validation are removed.
-
-## 5. Operations and hardening
+## 4. Operations and hardening
 
 Open operational work, in no required order:
 
 - Decide how to run Chromium under rootless user namespaces and seccomp.
   Test the existing kiosk image before changing security settings; never
   disable the sandbox silently.
-- Add image publishing/registry policy if local images stop being sufficient.
-  Quadlets pin local SemVer tags and use `Pull=never`.
 - Consider an audit log of login, authorization decisions, VNC lease
   acquire/release and download access. Never log tokens, cookies or credentials.
 - Add CSP and any headers required by the actual noVNC UI. The current security
   headers are `X-Content-Type-Options`, `X-Frame-Options` and `Referrer-Policy`.
-- Add integration tests for a download while VNC is busy and for Origin
-  rejection at the server boundary.
 - Review download retention and cleanup. All authorized members can see every
   file; there is no uploader attribution or per-user isolation.
+- Exercise the release workflow with a real SemVer tag and verify GHCR package
+  permissions and visibility. Preflight prevents a build failure in one image
+  from publishing the other; a registry push failure after preflight can still
+  leave one image published.
+- Add deterministic tests for the late VNC handshake revocation fences and the
+  command startup path; those branches are not deterministically covered.
 - Run the images and Quadlets on the target host; automated tests do not exercise
   rootless Chromium, Podman networking or the live Google Admin API.
 
-## 6. noVNC upgrades
+## 5. noVNC upgrades
 
 The vendored application is noVNC 1.7.0. Its JavaScript and CSS are upstream
 files; only the site configuration (`mandatory.json`) is ours.

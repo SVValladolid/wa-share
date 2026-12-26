@@ -257,6 +257,6 @@ use Caddy with an internal certificate and an HTTPS public URL; see
 - Sessions are in memory; restarting the gateway logs everyone out.
 - Logout and persistent session storage are not implemented.
 - Already-started HTTP downloads are not cancelled after revocation.
-- The Google source is exercised through fakes in tests; live domain-wide
+- The OIDC flow is exercised against a local fake provider, and the Google group
+  source through fake directory responses; live Google endpoints, domain-wide
   delegation and a live Admin API were not exercised in this environment.
-- OIDC callback unit-test coverage remains a follow-up.
