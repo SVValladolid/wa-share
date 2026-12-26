@@ -34,12 +34,41 @@ localhost/wa-share-kiosk:<version>
 The committed quadlets pin `0.2.0`. To deploy that release, the checked-out
 commit must be the `v0.2.0` tag and `make build` must be run as the same
 rootless user that runs the Quadlets. For any other version, update the two
-`Image=` lines in `deploy/quadlet/*.container` before installing or restarting
-them. The units use `Pull=never`, so a missing local image is an error rather
-than a registry pull.
+`Image=` lines in `deploy/quadlet/*.container` before tagging, installing or
+restarting them. The release workflow rejects a tag whose unit pins do not
+match its version. The units use `Pull=never`, so a missing local image is an
+error rather than a registry pull.
 
 `make clean` removes the local binary and those two images. It does not remove
 bind mounts, downloaded files, the Chromium profile or Podman volumes.
+
+## Published images
+
+Pushing a new `vMAJOR.MINOR.PATCH` tag runs the GitHub Actions release workflow.
+It checks the tag against `scripts/version.sh`, requires both Quadlet `Image=`
+pins to end with `:<version>`, reruns the Go tests, builds both images in a
+no-push preflight, and then pushes:
+
+```text
+ghcr.io/<lowercase repository owner>/wa-share-gateway:<version>
+ghcr.io/<lowercase repository owner>/wa-share-kiosk:<version>
+```
+
+The version is the tag without `v`; no `latest` tag is pushed, and tags with a
+pre-release suffix fail validation. The workflow uses `GITHUB_TOKEN` with
+`packages: write`; package visibility and any organization policy are controlled
+in GitHub. It builds with Docker Buildx on GitHub-hosted runners, while local
+`make build` uses rootless Podman.
+
+Preflight prevents a build failure in either image from publishing the other.
+A registry push failure during the final two pushes can still leave one image
+published. The existing `v0.2.0` tag predates this workflow; create a new
+SemVer tag to publish release images.
+
+The committed Quadlets still reference locally built images and use
+`Pull=never`. The release workflow does not modify them. To consume GHCR images,
+update both `Image=` lines and set an appropriate pull policy; the pins must
+still match the release version for the workflow to accept the tag.
 
 ## Host directories and configuration
 
@@ -267,6 +296,16 @@ WebSocket and Secure-cookie path as production.
   variables or an unreadable service-account key. The group config is required.
 - **Large-group lookups time out:** the group lookup has a fixed 15-second
   budget; active VNC sessions fail closed and close when it is exceeded.
+- **The release workflow rejects a tag or publishes nothing:** only
+  `vMAJOR.MINOR.PATCH` tags are accepted; `scripts/version.sh` and both Quadlet
+  pins must match the version. Pre-release tags fail validation, and the
+  existing `v0.2.0` tag predates the workflow.
+- **GHCR push fails:** verify that Actions has `packages: write` and that the
+  repository/package permissions allow publishing to the lowercase owner
+  namespace.
+- **Published images are not used by the units:** the committed Quadlets still
+  reference local images and `Pull=never`; update both `Image=` lines and the
+  pull policy.
 - **NoVNC shows a connection failure:** verify the kiosk is running and VNC is
   listening on the pod loopback; the gateway returns 502 when it cannot connect.
 - **"is currently working":** another authorized user holds the single VNC

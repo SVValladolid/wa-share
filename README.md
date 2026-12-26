@@ -15,9 +15,13 @@ authorized users while the lease is held.
 Direct Google Workspace OIDC authentication and group authorization are
 implemented, including nested groups. Group membership is cached, new WebSocket
 connections get a fresh authorization check, and active VNC sessions are
-periodically revalidated and closed when authorization is lost. Session
-persistence/logout, cancellation of already-started downloads and runtime
-verification of the Google/container integrations remain open. See
+periodically revalidated and closed when authorization is lost. The Go suite
+includes hermetic tests for OIDC, sessions, authorization, server routes,
+leases and VNC; CI runs Go builds, race tests and image builds, and the lint
+workflow enforces static and style checks. Session persistence/logout,
+cancellation of already-started downloads, runtime verification of the
+Google/container integrations and the first tag-driven GHCR release
+remain open. See
 [docs/extension-points.md](docs/extension-points.md).
 
 ## Build
@@ -35,6 +39,28 @@ make clean     # binary and this repository's images; never the bind mounts
 Image tags are derived from Git. A clean commit tagged `vX.Y.Z` produces image
 tag `X.Y.Z`; other commits produce SemVer prereleases. The quadlets pin a
 literal tag, so a release build requires that tag and matching unit references.
+
+The release workflow on new `vMAJOR.MINOR.PATCH` tags validates the tag and both
+Quadlet image pins, reruns the Go tests, builds both images in a no-push
+preflight, and publishes them to GHCR. Pre-release tags are rejected. The
+committed Quadlets still use locally built images; see
+[Deployment and local development](docs/deployment.md#published-images).
+
+## Tests and checks
+
+Unit tests live next to the code and use hermetic fakes, including a local OIDC
+provider. Run `make test` for the race suite; the Go checks can be run locally
+with:
+
+```sh
+go vet ./...
+golangci-lint run
+```
+
+CI builds the Go packages and both container images on every push and pull
+request. The Lint workflow runs golangci-lint, ShellCheck, actionlint and
+Hadolint; see [.golangci.yml](.golangci.yml) and
+[.github/workflows](.github/workflows).
 
 ## Run
 

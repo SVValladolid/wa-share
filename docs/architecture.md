@@ -180,6 +180,9 @@ decision.
 | `web/templates/` | Viewer, busy, unauthorized and downloads pages |
 | `web/static/novnc/` | Vendored noVNC application and license |
 | `deploy/quadlet/` | Rootless pod, containers and environment example |
+| `.github/workflows/` | CI, lint and tagged-release image workflows |
+| `.golangci.yml`, `.hadolint.yaml` | Go static/style and Containerfile lint configuration |
+| `*_test.go` (next to source), `web/embed_test.go` | Unit and local integration tests with hermetic fakes |
 
 ## Known gaps
 
@@ -189,5 +192,6 @@ acceptance criteria.
 - Persistent sessions, logout and background expiry cleanup.
 - Idle sessions may use cached authorization until the group-cache TTL expires;
   already-started HTTP downloads may finish after revocation.
-- OIDC callback validation tests remain a coverage gap.
+- The command startup path and late VNC handshake revocation fences are not
+  deterministically covered by tests.
 - Runtime verification of rootless Chromium sandbox settings.

@@ -38,10 +38,10 @@ accurate.
 ## Open extension points
 
 Read `docs/extension-points.md` for the current open items. They include session
-persistence/logout, cancellation of already-started HTTP downloads, OIDC
-callback test coverage and rootless Chromium sandbox verification. Do not
-silently widen these gaps while doing unrelated work; follow the fail-closed
-rules and document accepted limitations.
+persistence/logout, cancellation of already-started HTTP downloads,
+release-workflow verification and rootless Chromium sandbox verification. Do
+not silently widen these gaps while doing unrelated work; follow the
+fail-closed rules and document accepted limitations.
 
 ## Code rules
 
@@ -75,7 +75,15 @@ rules and document accepted limitations.
 
 ## Build, test and versioning
 
-- Run `gofmt`, `go vet ./...`, and `make test` for Go changes.
+- Put tests next to the code they cover. Use hermetic fakes; keep the suite
+  race-safe and do not weaken assertions to raise coverage.
+- Run `gofmt`, `go vet ./...`, `make test`, and `golangci-lint run` for Go
+  changes. The lint workflow also runs ShellCheck, actionlint and Hadolint.
+- CI runs Go builds, race tests and both image builds on pushes and pull
+  requests. The release workflow validates the SemVer tag and both Quadlet
+  `Image=` pins, reruns tests, preflights both images, and then publishes GHCR
+  images. Keep GitHub Actions pinned to full commit SHAs with minimal
+  permissions.
 - `make build` builds `bin/wa-share` and the two images. Image tags come from
   `scripts/version.sh`; do not reintroduce a mutable `latest` tag without being
   asked.
@@ -83,7 +91,8 @@ rules and document accepted limitations.
   never delete host bind directories, Chromium profiles, downloads or Podman
   volumes.
 - Quadlets pin a literal SemVer tag. A release requires a clean tag and matching
-  image/unit tags. Do not create or push Git tags unless the user asks.
+  image/unit tags; the release workflow rejects mismatched pins, so bump both
+  before tagging. Do not create or push Git tags unless the user asks.
 - Report verification honestly. Podman may be unavailable in the agent
   environment; say which image or runtime checks were not performed.
 
