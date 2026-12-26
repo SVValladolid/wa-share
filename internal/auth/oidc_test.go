@@ -354,6 +354,20 @@ func cookieByName(cookies []*http.Cookie, name string) *http.Cookie {
 	return nil
 }
 
+func assertOIDCCookiesCleared(t *testing.T, recorder *httptest.ResponseRecorder) {
+	t.Helper()
+	cookies := recorder.Result().Cookies()
+	for _, name := range []string{oidcStateCookieName, oidcNonceCookieName, oidcPKCECookieName} {
+		cookie := cookieByName(cookies, name)
+		if cookie == nil {
+			t.Fatalf("FinishLogin did not clear %s", name)
+		}
+		if cookie.MaxAge != -1 {
+			t.Fatalf("cleared %s MaxAge = %d, want -1", name, cookie.MaxAge)
+		}
+	}
+}
+
 func TestNewValidatesConfiguration(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -735,7 +749,7 @@ func TestFinishLoginFailures(t *testing.T) {
 			} else {
 				request = loginCallbackRequest(t, attempt, tc.mutateQuery, tc.omitCookie)
 			}
-			identity, _, err := finishCallback(service, request)
+			identity, recorder, err := finishCallback(service, request)
 			if err == nil {
 				t.Fatal("FinishLogin returned nil error")
 			}
@@ -745,6 +759,7 @@ func TestFinishLoginFailures(t *testing.T) {
 			if identity != (Identity{}) {
 				t.Fatalf("FinishLogin returned identity %+v on error", identity)
 			}
+			assertOIDCCookiesCleared(t, recorder)
 		})
 	}
 }

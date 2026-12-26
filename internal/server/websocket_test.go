@@ -111,7 +111,7 @@ func TestWebSocketBusyLeaseReturnsConflict(t *testing.T) {
 	}
 }
 
-func TestWebSocketCrossOriginRejectedBeforeLease(t *testing.T) {
+func TestWebSocketCrossOriginRejectedBeforeUpgrade(t *testing.T) {
 	authorizer := &fakeAuthorizer{}
 	authorizer.setCached(true, nil)
 	authorizer.setFresh(true, nil)

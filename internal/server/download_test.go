@@ -48,6 +48,32 @@ func newDownloadTestEnv(t *testing.T) *testEnv {
 	return env
 }
 
+func TestDownloadsRemainAvailableWhileVNCIsBusy(t *testing.T) {
+	authorizer := &fakeAuthorizer{}
+	authorizer.setCached(true, nil)
+	authorizer.setFresh(true, nil)
+	authorizer.setBatch(auth.FreshDecision{Allowed: true})
+	service := newTestAuthService(t, time.Hour)
+	env := newTestEnvWithDependencies(t, service, authorizer, time.Minute)
+
+	cookie, _ := connectTestWebSocket(t, env, auth.Identity{Subject: "subject-1", Email: testUserEmail})
+	assertLeaseHeld(t, env, testUserEmail)
+
+	if err := os.WriteFile(filepath.Join(env.downloadsDir, "report.txt"), []byte("report-data"), 0o600); err != nil {
+		t.Fatalf("write report.txt: %v", err)
+	}
+
+	response, _ := requestWithSession(t, http.MethodGet, env.serverURL+"/downloads", cookie, "text/html")
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("GET /downloads while VNC busy = %d, want 200", response.StatusCode)
+	}
+	response, body := requestWithSession(t, http.MethodGet, env.serverURL+"/downloads/report.txt", cookie, "")
+	if response.StatusCode != http.StatusOK || body != "report-data" {
+		t.Fatalf("GET report.txt while VNC busy = %d %q, want 200 report-data", response.StatusCode, body)
+	}
+	assertLeaseHeld(t, env, testUserEmail)
+}
+
 func TestListDownloads(t *testing.T) {
 	env := newDownloadTestEnv(t)
 	cookie := startTestSession(t, env.auth, auth.Identity{Subject: "subject-1", Email: testUserEmail})

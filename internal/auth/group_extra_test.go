@@ -142,6 +142,12 @@ func (s *stagedErrorSource) ListGroupMemberEmails(_ context.Context, _ string) (
 	return []string{"new@example.org"}, nil
 }
 
+func (s *stagedErrorSource) callCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.calls
+}
+
 func TestGroupAuthorizerOlderFailureDoesNotInvalidateNewerSnapshot(t *testing.T) {
 	const allowed = "team@example.org"
 	release := make(chan struct{})
@@ -181,5 +187,8 @@ func TestGroupAuthorizerOlderFailureDoesNotInvalidateNewerSnapshot(t *testing.T)
 	// The older failed lookup must not remove the newer successful snapshot.
 	if got, err := authorizer.Authorize(ctx, Identity{Email: "new@example.org"}); err != nil || !got {
 		t.Fatalf("cached check after older failure = %v, %v; want true, nil", got, err)
+	}
+	if got := source.callCount(); got != 2 {
+		t.Fatalf("source calls after cached check = %d, want 2 (cache was re-fetched)", got)
 	}
 }
