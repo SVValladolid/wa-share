@@ -2,6 +2,7 @@ package server
 
 import (
 	"io/fs"
+	"log"
 	"mime"
 	"net/http"
 	"net/url"
@@ -66,7 +67,11 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	defer f.Close()
+	defer func() {
+		if err := f.Close(); err != nil {
+			log.Printf("download: close %q: %v", name, err)
+		}
+	}()
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() {
 		http.NotFound(w, r)

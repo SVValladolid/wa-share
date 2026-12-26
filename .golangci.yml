@@ -1,0 +1,30 @@
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  default: none
+  enable:
+    - errcheck
+    - errorlint
+    - gocritic
+    - govet
+    - ineffassign
+    - misspell
+    - staticcheck
+    - unused
+  exclusions:
+    rules:
+      # Tests commonly defer Close/CloseNow calls without checking the returned
+      # error. This excludes all Close/CloseNow errcheck findings in test files;
+      # production code and all other test errors still run errcheck.
+      - path: _test\.go
+        linters:
+          - errcheck
+        text: 'Error return value of `.*Close(Now)?` is not checked'
+
+formatters:
+  enable:
+    - gofmt
+    - goimports

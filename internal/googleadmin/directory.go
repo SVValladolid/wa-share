@@ -45,11 +45,11 @@ type Directory struct {
 // impersonates.
 func NewDirectory(ctx context.Context, credentialsFile, adminSubject string) (*Directory, error) {
 	if strings.TrimSpace(credentialsFile) == "" {
-		return nil, errors.New("Google service account credentials file is required")
+		return nil, errors.New("google service account credentials file is required")
 	}
 	adminSubject = strings.TrimSpace(adminSubject)
 	if adminSubject == "" {
-		return nil, errors.New("Google admin subject is required")
+		return nil, errors.New("google admin subject is required")
 	}
 
 	credentials, err := os.ReadFile(credentialsFile)
@@ -81,7 +81,7 @@ func NewDirectory(ctx context.Context, credentialsFile, adminSubject string) (*D
 // by Workspace/Cloud Identity edition.
 func (d *Directory) ListGroupMemberEmails(ctx context.Context, group string) ([]string, error) {
 	if d == nil || d.service == nil {
-		return nil, errors.New("Google Admin SDK client is not configured")
+		return nil, errors.New("google Admin SDK client is not configured")
 	}
 	group = strings.TrimSpace(group)
 	if group == "" {

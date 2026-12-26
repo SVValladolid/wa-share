@@ -92,8 +92,9 @@ func (b *Bridge) ServeWS(w http.ResponseWriter, r *http.Request, holder lease.Ho
 	defer func() {
 		if ws != nil {
 			// CloseNow avoids waiting for a graceful close handshake from an
-			// unresponsive client, which would delay lease release.
-			ws.CloseNow()
+			// unresponsive client, which would delay lease release. The bridge
+			// is already tearing down; a close error is not actionable.
+			_ = ws.CloseNow()
 		}
 		if conn != nil {
 			_ = conn.Close()
