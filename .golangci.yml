@@ -16,8 +16,9 @@ linters:
     - unused
   exclusions:
     rules:
-      # Test helpers use deferred Close/CloseNow calls without handling the
-      # error. Production code and all other test errors still run errcheck.
+      # Tests commonly defer Close/CloseNow calls without checking the returned
+      # error. This excludes all Close/CloseNow errcheck findings in test files;
+      # production code and all other test errors still run errcheck.
       - path: _test\.go
         linters:
           - errcheck
