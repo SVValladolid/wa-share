@@ -15,6 +15,23 @@ func setValidConfigEnv(t *testing.T) {
 	t.Setenv("WA_SHARE_GOOGLE_GROUPS", "Team@Example.org, other@example.org, team@example.org")
 	t.Setenv("WA_SHARE_GOOGLE_ADMIN_SUBJECT", "Admin@Example.org")
 	t.Setenv("WA_SHARE_GOOGLE_CREDENTIALS_FILE", "/run/secrets/google-service-account.json")
+	// Clear optional settings so tests do not depend on the ambient environment.
+	for _, name := range []string{
+		"WA_SHARE_DEV_INSECURE_HTTP",
+		"WA_SHARE_LISTEN_ADDR",
+		"WA_SHARE_DOWNLOADS_DIR",
+		"WA_SHARE_VNC_ADDR",
+		"WA_SHARE_VNC_CONNECT_TIMEOUT",
+		"WA_SHARE_VNC_MAX_DURATION",
+		"WA_SHARE_SESSION_TTL",
+		"WA_SHARE_OIDC_ISSUER",
+		"WA_SHARE_OIDC_SCOPES",
+		"WA_SHARE_OIDC_HOSTED_DOMAIN",
+		"WA_SHARE_GOOGLE_GROUP_CACHE_TTL",
+		"WA_SHARE_GOOGLE_RECHECK_INTERVAL",
+	} {
+		t.Setenv(name, "")
+	}
 }
 
 func TestLoadGoogleAuthorizationConfig(t *testing.T) {
