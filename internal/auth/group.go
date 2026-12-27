@@ -11,11 +11,14 @@ import (
 
 const defaultSourceCallTimeout = 15 * time.Second
 
-// GroupMembershipSource returns the email addresses of the members of a
-// Google Workspace group. Implementations must include members of nested
-// groups and must return an error rather than an incomplete list.
+// GroupMembershipSource reports whether one email address belongs to a group.
+// Implementations must include direct and same-domain nested membership and
+// must return an error rather than an incomplete or guessed result. The Google
+// Admin SDK members.hasMember endpoint does not support cross-domain nested
+// membership; implementations must report that lookup as an error so the
+// decision fails closed.
 type GroupMembershipSource interface {
-	ListGroupMemberEmails(ctx context.Context, group string) ([]string, error)
+	IsGroupMember(ctx context.Context, group, email string) (bool, error)
 }
 
 type GroupAuthorizerConfig struct {
@@ -37,25 +40,25 @@ type GroupAuthorizer struct {
 	now           func() time.Time
 
 	mu          sync.Mutex
-	cache       map[string]groupCacheEntry
-	generations map[string]uint64
+	cache       map[groupEmail]groupCacheEntry
+	generations map[groupEmail]uint64
+}
+
+type groupEmail struct {
+	group string
+	email string
 }
 
 type groupCacheEntry struct {
-	members map[string]struct{}
+	member  bool
 	expires time.Time
 }
 
-type groupResult struct {
-	group   string
-	members map[string]struct{}
-	err     error
-}
-
-// NewGroupAuthorizer builds an allowlist authorizer backed by groups queried
-// through source. Membership results are cached per group for CacheTTL, but a
-// cache entry is never valid at or beyond its expiry. Lookup errors are
-// returned to the caller, which must treat them as a denial.
+// NewGroupAuthorizer builds an allowlist authorizer backed by per-user group
+// membership checks through source. Membership decisions are cached per
+// (group, email) for CacheTTL, but a cache entry is never valid at or beyond
+// its expiry. Lookup errors are returned to the caller, which must treat them
+// as a denial.
 func NewGroupAuthorizer(source GroupMembershipSource, cfg GroupAuthorizerConfig) (*GroupAuthorizer, error) {
 	if source == nil {
 		return nil, errors.New("group membership source is required")
@@ -94,76 +97,36 @@ func NewGroupAuthorizer(source GroupMembershipSource, cfg GroupAuthorizerConfig)
 		cacheTTL:      cfg.CacheTTL,
 		sourceTimeout: cfg.SourceTimeout,
 		now:           cfg.Now,
-		cache:         make(map[string]groupCacheEntry),
-		generations:   make(map[string]uint64),
+		cache:         make(map[groupEmail]groupCacheEntry),
+		generations:   make(map[groupEmail]uint64),
 	}, nil
 }
 
-// Authorize uses the cached per-group membership snapshot. A cached decision
-// can therefore be used for up to CacheTTL; HTTP requests are bounded by that
-// revocation window.
+// Authorize uses the cached per-(group, email) membership decisions. A cached
+// decision can therefore be used for up to CacheTTL; HTTP requests are bounded
+// by that revocation window.
 func (a *GroupAuthorizer) Authorize(ctx context.Context, identity Identity) (bool, error) {
 	return a.authorize(ctx, identity, false)
 }
 
 // AuthorizeFresh bypasses the cache and checks current membership. It is
-// required for new WebSocket connections. Each group lookup is bounded by
-// SourceTimeout and fail-closed.
+// required for new WebSocket connections and active-bridge revalidation. Each
+// lookup is bounded by SourceTimeout and fails closed.
 func (a *GroupAuthorizer) AuthorizeFresh(ctx context.Context, identity Identity) (bool, error) {
 	return a.authorize(ctx, identity, true)
 }
 
-// AuthorizeFreshBatch fetches each configured group once, then evaluates every
-// identity against that snapshot. Lookup errors for one group do not stop the
-// other groups: a membership confirmation from any group grants access, and an
-// error is returned only when no group confirms membership and at least one
-// lookup failed. The returned slice is aligned with identities.
+// AuthorizeFreshBatch performs a fresh membership check for every identity
+// without using cached decisions. Each identity is evaluated independently:
+// every allowed group is checked until one confirms membership, and a lookup
+// error for one group does not stop the other groups or other identities. An
+// error is returned for an identity only when no group confirms membership and
+// at least one lookup failed. The returned slice is aligned with identities.
 func (a *GroupAuthorizer) AuthorizeFreshBatch(ctx context.Context, identities []Identity) []FreshDecision {
 	decisions := make([]FreshDecision, len(identities))
-	if len(identities) == 0 {
-		return decisions
-	}
-
-	results := make([]groupResult, 0, len(a.groups))
-	for _, group := range a.groups {
-		if err := ctx.Err(); err != nil {
-			results = append(results, groupResult{group: group, err: err})
-			continue
-		}
-		members, err := a.fetchMembers(ctx, group)
-		results = append(results, groupResult{group: group, members: members, err: err})
-	}
-
 	for i, identity := range identities {
-		email := normalizeIdentityEmail(identity)
-		if email == "" {
-			decisions[i] = FreshDecision{Err: errors.New("identity has no email address")}
-			continue
-		}
-		var lookupErrors []error
-		confirmed := false
-		for _, result := range results {
-			if result.err != nil {
-				lookupErrors = append(lookupErrors, fmt.Errorf("list members of allowed group %q: %w", result.group, result.err))
-				continue
-			}
-			if _, ok := result.members[email]; ok {
-				confirmed = true
-				break
-			}
-		}
-		if confirmed {
-			decisions[i] = FreshDecision{Allowed: true}
-			continue
-		}
-		if err := ctx.Err(); err != nil {
-			lookupErrors = append(lookupErrors, err)
-		}
-		if len(lookupErrors) > 0 {
-			decisions[i] = FreshDecision{Err: errors.Join(lookupErrors...)}
-			continue
-		}
-		decisions[i] = FreshDecision{}
+		allowed, err := a.authorize(ctx, identity, true)
+		decisions[i] = FreshDecision{Allowed: allowed, Err: err}
 	}
 	return decisions
 }
@@ -179,17 +142,20 @@ func (a *GroupAuthorizer) authorize(ctx context.Context, identity Identity, fres
 		if err := ctx.Err(); err != nil {
 			return false, errors.Join(append(lookupErrors, err)...)
 		}
-		members, err := a.members(ctx, group, fresh)
+		member, err := a.isMember(ctx, group, email, fresh)
 		if err != nil {
 			// Continue so a later allowed group can still establish access.
 			// The failed lookup is only reported if no group confirms
 			// membership.
-			lookupErrors = append(lookupErrors, fmt.Errorf("list members of allowed group %q: %w", group, err))
+			lookupErrors = append(lookupErrors, fmt.Errorf("check membership in allowed group %q: %w", group, err))
 			continue
 		}
-		if _, ok := members[email]; ok {
+		if member {
 			return true, nil
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		lookupErrors = append(lookupErrors, err)
 	}
 	if len(lookupErrors) > 0 {
 		return false, errors.Join(lookupErrors...)
@@ -197,100 +163,94 @@ func (a *GroupAuthorizer) authorize(ctx context.Context, identity Identity, fres
 	return false, nil
 }
 
-func (a *GroupAuthorizer) members(ctx context.Context, group string, fresh bool) (map[string]struct{}, error) {
+func (a *GroupAuthorizer) isMember(ctx context.Context, group, email string, fresh bool) (bool, error) {
+	key := groupEmail{group: group, email: email}
 	if !fresh {
 		a.mu.Lock()
-		entry, ok := a.cache[group]
+		entry, ok := a.cache[key]
 		a.mu.Unlock()
 		if ok && a.now().Before(entry.expires) {
-			return entry.members, nil
+			return entry.member, nil
 		}
 	}
-	return a.fetchMembers(ctx, group)
+	return a.fetchMember(ctx, key)
 }
 
-// fetchMembers performs one source lookup and stores it only if no newer
-// lookup for the same group has started. The generation guard prevents a slow,
-// older response from overwriting a newer membership snapshot.
-func (a *GroupAuthorizer) fetchMembers(ctx context.Context, group string) (map[string]struct{}, error) {
-	generation := a.nextGeneration(group)
-	emails, err := a.callSource(ctx, group)
+// fetchMember performs one source lookup and stores the decision only if no
+// newer lookup for the same (group, email) has started. The generation guard
+// prevents a slow, older response or failure from overwriting or removing a
+// newer decision.
+func (a *GroupAuthorizer) fetchMember(ctx context.Context, key groupEmail) (bool, error) {
+	generation := a.nextGeneration(key)
+	member, err := a.callSource(ctx, key)
 	if err != nil {
-		a.invalidateIfLatest(group, generation)
-		return nil, err
+		a.invalidateIfLatest(key, generation)
+		return false, err
 	}
-
-	members := make(map[string]struct{}, len(emails))
-	for _, raw := range emails {
-		email := strings.ToLower(strings.TrimSpace(raw))
-		if email != "" {
-			members[email] = struct{}{}
-		}
-	}
-	a.storeIfLatest(group, generation, members)
-	return members, nil
+	a.storeIfLatest(key, generation, member)
+	return member, nil
 }
 
 // callSource bounds the source lookup with SourceTimeout. The source call runs
 // in its own goroutine so a source that ignores context cancellation cannot
-// wedge a revalidation cycle: the caller abandons it and fails closed. A
-// well-behaved source, including the Google Admin SDK client, also observes
+// wedge a check or revalidation cycle: the caller abandons it and fails closed.
+// A well-behaved source, including the Google Admin SDK client, also observes
 // cancellation and exits.
-func (a *GroupAuthorizer) callSource(ctx context.Context, group string) ([]string, error) {
+func (a *GroupAuthorizer) callSource(ctx context.Context, key groupEmail) (bool, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return false, err
 	}
 	callCtx, cancel := context.WithTimeout(ctx, a.sourceTimeout)
 	defer cancel()
 
 	type result struct {
-		emails []string
+		member bool
 		err    error
 	}
 	done := make(chan result, 1)
 	go func() {
-		emails, err := a.source.ListGroupMemberEmails(callCtx, group)
-		done <- result{emails: emails, err: err}
+		member, err := a.source.IsGroupMember(callCtx, key.group, key.email)
+		done <- result{member: member, err: err}
 	}()
 
 	select {
 	case result := <-done:
 		if result.err != nil {
-			return nil, result.err
+			return false, result.err
 		}
 		if err := callCtx.Err(); err != nil {
-			return nil, err
+			return false, err
 		}
-		return result.emails, nil
+		return result.member, nil
 	case <-callCtx.Done():
-		return nil, callCtx.Err()
+		return false, callCtx.Err()
 	}
 }
 
-func (a *GroupAuthorizer) nextGeneration(group string) uint64 {
+func (a *GroupAuthorizer) nextGeneration(key groupEmail) uint64 {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.generations[group]++
-	return a.generations[group]
+	a.generations[key]++
+	return a.generations[key]
 }
 
-func (a *GroupAuthorizer) storeIfLatest(group string, generation uint64, members map[string]struct{}) {
+func (a *GroupAuthorizer) storeIfLatest(key groupEmail, generation uint64, member bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.generations[group] != generation {
+	if a.generations[key] != generation {
 		return
 	}
-	a.cache[group] = groupCacheEntry{
-		members: members,
+	a.cache[key] = groupCacheEntry{
+		member:  member,
 		expires: a.now().Add(a.cacheTTL),
 	}
 }
 
-func (a *GroupAuthorizer) invalidateIfLatest(group string, generation uint64) {
+func (a *GroupAuthorizer) invalidateIfLatest(key groupEmail, generation uint64) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.generations[group] == generation {
-		delete(a.cache, group)
+	if a.generations[key] == generation {
+		delete(a.cache, key)
 	}
 }
 

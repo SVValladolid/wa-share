@@ -50,14 +50,19 @@ fail-closed rules and document accepted limitations.
   direct Google Workspace authentication and authorization is the only supported
   path; do not add alternative identity-provider integrations. Authentication
   alone does not grant access; the authorizer is a separate decision.
-- Group authorization uses the Google Admin SDK with a service-account
-  domain-wide-delegated admin. Preserve nested-group support and the
-  multi-group rule: a confirming group grants access; a lookup error is only
-  returned when no group confirms and at least one lookup failed.
+- Group authorization uses the Google Admin SDK `members.hasMember` endpoint
+  with a service-account domain-wide-delegated Workspace user. Prefer a
+  dedicated Workspace user with the prebuilt Groups Reader admin role for that
+  delegated subject. Preserve direct and same-domain nested-group support; the
+  endpoint does not support cross-domain nested membership, so those lookups
+  must fail closed rather than silently adding a Cloud Identity fallback.
+  Preserve the multi-group rule: a confirming group grants access; a lookup
+  error is only returned when no group confirms and at least one lookup failed.
 - Fresh authorization is mandatory for WebSocket handshakes and active-bridge
   revalidation (`auth.ServerAuthorizer`). Do not add a cached fallback for those
-  paths. Ordinary HTTP requests use the short-lived group cache; keep its TTL,
-  bounds and revocation windows explicit and documented.
+  paths. Ordinary HTTP requests use the short-lived per-`(group, email)`
+  membership decision cache; keep its TTL, bounds and revocation windows
+  explicit and documented.
 - Keep the Google HTTP, source-lookup, request-check and revalidation-cycle
   timeouts, plus cache generation fencing. One failed lookup must not become an
   allow decision.

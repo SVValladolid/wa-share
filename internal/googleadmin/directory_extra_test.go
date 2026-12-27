@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -113,90 +112,107 @@ func TestNewDirectoryAcceptsServiceAccountCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewDirectory: %v", err)
 	}
-	if directory == nil || directory.service == nil {
-		t.Fatal("NewDirectory returned a directory without an Admin SDK client")
-	}
-	if directory.maxPages != maxMemberPages {
-		t.Fatalf("maxPages = %d, want %d", directory.maxPages, maxMemberPages)
+	if directory == nil || directory.service == nil || directory.service.Members == nil {
+		t.Fatal("NewDirectory returned a directory without an Admin SDK members client")
 	}
 }
 
-func TestListGroupMemberEmailsRejectsUnconfiguredDirectory(t *testing.T) {
-	var nilDirectory *Directory
-	if _, err := nilDirectory.ListGroupMemberEmails(context.Background(), "team@example.org"); err == nil {
-		t.Fatal("nil Directory returned nil error")
+func TestIsGroupMemberRejectsUnconfiguredDirectory(t *testing.T) {
+	tests := []struct {
+		name      string
+		directory *Directory
+	}{
+		{name: "nil directory", directory: nil},
+		{name: "directory without a service", directory: &Directory{}},
+		{name: "directory without a members client", directory: &Directory{service: &admin.Service{}}},
 	}
-	empty := &Directory{}
-	if _, err := empty.ListGroupMemberEmails(context.Background(), "team@example.org"); err == nil {
-		t.Fatal("Directory without a service returned nil error")
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			member, err := tc.directory.IsGroupMember(context.Background(), "team@example.org", "person@example.org")
+			if err == nil || member {
+				t.Fatalf("IsGroupMember = %v, %v; want false and error", member, err)
+			}
+		})
 	}
 }
 
-func TestListGroupMemberEmailsValidatesGroup(t *testing.T) {
+func TestIsGroupMemberValidatesInputs(t *testing.T) {
 	var requests atomic.Int32
 	directory := newTestDirectory(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
-		t.Errorf("unexpected request for invalid group: %s", r.URL.Path)
+		t.Errorf("unexpected request for invalid input: %s", r.URL.Path)
 		http.NotFound(w, r)
 	}))
 
-	for _, group := range []string{"", "   "} {
-		emails, err := directory.ListGroupMemberEmails(context.Background(), group)
-		if err == nil || emails != nil {
-			t.Fatalf("ListGroupMemberEmails(%q) = %v, %v; want nil and error", group, emails, err)
-		}
-		if !strings.Contains(err.Error(), "group address is required") {
-			t.Fatalf("ListGroupMemberEmails(%q) error = %q, want required-group error", group, err)
-		}
+	tests := []struct {
+		name    string
+		group   string
+		email   string
+		wantErr string
+	}{
+		{name: "empty group", group: "", email: "person@example.org", wantErr: "group address is required"},
+		{name: "blank group", group: "   ", email: "person@example.org", wantErr: "group address is required"},
+		{name: "empty email", group: "team@example.org", email: "", wantErr: "member email is required"},
+		{name: "blank email", group: "team@example.org", email: "   ", wantErr: "member email is required"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			member, err := directory.IsGroupMember(context.Background(), tc.group, tc.email)
+			if err == nil || member {
+				t.Fatalf("IsGroupMember(%q, %q) = %v, %v; want false and error", tc.group, tc.email, member, err)
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("IsGroupMember(%q, %q) error = %q, want it to contain %q", tc.group, tc.email, err, tc.wantErr)
+			}
+		})
 	}
 	if got := requests.Load(); got != 0 {
-		t.Fatalf("HTTP requests for invalid groups = %d, want 0", got)
+		t.Fatalf("HTTP requests for invalid inputs = %d, want 0", got)
 	}
 }
 
-func TestListGroupMemberEmailsTrimsGroupAndMemberEmails(t *testing.T) {
-	var requestedPath string
+func TestIsGroupMemberTrimsGroupAndEmail(t *testing.T) {
+	paths := make(chan string, 1)
 	directory := newTestDirectory(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requestedPath = r.URL.Path
-		response := admin.Members{Members: []*admin.Member{
-			{Email: "  spaced@example.org  ", Type: "USER"},
-			{Email: "   ", Type: "USER"},
-			{Email: "nested@example.org", Type: "GROUP"},
-			nil,
-		}}
+		paths <- r.URL.Path
 		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(response); err != nil {
+		if err := json.NewEncoder(w).Encode(admin.MembersHasMember{IsMember: true}); err != nil {
 			t.Errorf("encode response: %v", err)
 		}
 	}))
 
-	emails, err := directory.ListGroupMemberEmails(context.Background(), "  team@example.org  ")
+	member, err := directory.IsGroupMember(context.Background(), "  team@example.org  ", "  person@example.org  ")
 	if err != nil {
-		t.Fatalf("ListGroupMemberEmails: %v", err)
+		t.Fatalf("IsGroupMember: %v", err)
 	}
-	if !slices.Equal(emails, []string{"spaced@example.org"}) {
-		t.Fatalf("members = %v, want the trimmed USER email", emails)
+	if !member {
+		t.Fatal("IsGroupMember = false, want true")
 	}
-	wantPath := "/admin/directory/v1/groups/team@example.org/members"
-	if requestedPath != wantPath {
-		t.Fatalf("request path = %q, want %q", requestedPath, wantPath)
+	wantPath := "/admin/directory/v1/groups/team@example.org/hasMember/person@example.org"
+	if got := <-paths; got != wantPath {
+		t.Fatalf("request path = %q, want %q", got, wantPath)
 	}
 }
 
-func TestListGroupMemberEmailsHonorsCanceledContext(t *testing.T) {
+func TestIsGroupMemberHonorsCanceledContext(t *testing.T) {
+	var requests atomic.Int32
 	directory := newTestDirectory(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
 		t.Errorf("unexpected request for a canceled context: %s", r.URL.Path)
 		http.Error(w, "canceled", http.StatusBadRequest)
 	}))
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	emails, err := directory.ListGroupMemberEmails(ctx, "team@example.org")
+	member, err := directory.IsGroupMember(ctx, "team@example.org", "person@example.org")
 	if err == nil {
-		t.Fatal("ListGroupMemberEmails returned nil error for a canceled context")
+		t.Fatal("IsGroupMember returned nil error for a canceled context")
 	}
-	if emails != nil {
-		t.Fatalf("ListGroupMemberEmails returned %v on error", emails)
+	if member {
+		t.Fatal("IsGroupMember returned true for a canceled context")
+	}
+	if got := requests.Load(); got != 0 {
+		t.Fatalf("HTTP requests with a canceled context = %d, want 0", got)
 	}
 }
 

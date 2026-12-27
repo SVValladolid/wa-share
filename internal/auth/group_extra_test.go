@@ -38,7 +38,7 @@ func TestGroupAuthorizerRejectsIdentityWithoutEmail(t *testing.T) {
 			t.Fatalf("identity without email (fresh=%v) = %v, %v; want false and error", fresh, allowed, err)
 		}
 	}
-	if calls := directory.callCount("team@example.org"); calls != 0 {
+	if calls := directory.totalCalls(); calls != 0 {
 		t.Fatalf("source calls for an identity without email = %d, want 0", calls)
 	}
 }
@@ -72,7 +72,7 @@ func TestGroupAuthorizerHonorsCanceledContext(t *testing.T) {
 	if len(decisions) != 1 || decisions[0].Allowed || !errors.Is(decisions[0].Err, context.Canceled) {
 		t.Fatalf("AuthorizeFreshBatch with canceled context = %+v; want a denial with context.Canceled", decisions)
 	}
-	if calls := directory.callCount("team@example.org"); calls != 0 {
+	if calls := directory.totalCalls(); calls != 0 {
 		t.Fatalf("source calls with a canceled context = %d, want 0", calls)
 	}
 }
@@ -84,7 +84,7 @@ func TestGroupAuthorizerFreshBatchEmptyIdentities(t *testing.T) {
 	if len(decisions) != 0 {
 		t.Fatalf("decisions for no identities = %v, want none", decisions)
 	}
-	if calls := directory.callCount("team@example.org"); calls != 0 {
+	if calls := directory.totalCalls(); calls != 0 {
 		t.Fatalf("source calls for no identities = %d, want 0", calls)
 	}
 }
@@ -97,28 +97,66 @@ func TestGroupAuthorizerCallSourceWithCanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	emails, err := authorizer.callSource(ctx, "team@example.org")
-	if emails != nil || !errors.Is(err, context.Canceled) {
-		t.Fatalf("callSource with canceled context = %v, %v; want nil and context.Canceled", emails, err)
+	member, err := authorizer.callSource(ctx, groupEmail{group: "team@example.org", email: "person@example.org"})
+	if member || !errors.Is(err, context.Canceled) {
+		t.Fatalf("callSource with canceled context = %v, %v; want false and context.Canceled", member, err)
 	}
-	if calls := directory.callCount("team@example.org"); calls != 0 {
+	if calls := directory.totalCalls(); calls != 0 {
 		t.Fatalf("source calls with a canceled context = %d, want 0", calls)
 	}
 }
 
-func TestGroupAuthorizerNormalizesSourceEmails(t *testing.T) {
+func TestGroupAuthorizerNormalizesIdentityEmailForLookup(t *testing.T) {
 	directory := newFakeDirectory(map[string][]fakeMembership{
-		"team@example.org": {
-			{email: " Person@Example.org "},
-			{email: ""},
-			{email: "person@example.org"},
-		},
+		"team@example.org": {{email: " Person@Example.org "}},
 	})
-	authorizer := newTestGroupAuthorizer(t, directory, []string{"team@example.org"}, time.Minute, time.Now)
+	authorizer := newTestGroupAuthorizer(t, directory, []string{" TEAM@EXAMPLE.ORG "}, time.Minute, time.Now)
 
-	allowed, err := authorizer.AuthorizeFresh(context.Background(), Identity{Email: "PERSON@EXAMPLE.ORG"})
+	allowed, err := authorizer.AuthorizeFresh(context.Background(), Identity{Email: " PERSON@EXAMPLE.ORG "})
 	if err != nil || !allowed {
 		t.Fatalf("AuthorizeFresh = %v, %v; want true, nil", allowed, err)
+	}
+	if got := directory.callCount("team@example.org", "person@example.org"); got != 1 {
+		t.Fatalf("source calls with normalized group and email = %d, want 1", got)
+	}
+	if got := directory.totalCalls(); got != 1 {
+		t.Fatalf("total source calls = %d, want 1", got)
+	}
+}
+
+func TestGroupAuthorizerFailureDoesNotRemoveOtherCachedDecisions(t *testing.T) {
+	const (
+		group      = "team@example.org"
+		cachedUser = "cached@example.org"
+		failedUser = "failed@example.org"
+	)
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	directory := newFakeDirectory(map[string][]fakeMembership{
+		group: {{email: cachedUser}},
+	})
+	authorizer := newTestGroupAuthorizer(t, directory, []string{group}, time.Minute, func() time.Time {
+		return now
+	})
+	ctx := context.Background()
+
+	if got, err := authorizer.Authorize(ctx, Identity{Email: cachedUser}); err != nil || !got {
+		t.Fatalf("initial Authorize = %v, %v; want true, nil", got, err)
+	}
+
+	directory.setError(errors.New("directory unavailable"))
+	if got, err := authorizer.AuthorizeFresh(ctx, Identity{Email: failedUser}); err == nil || got {
+		t.Fatalf("AuthorizeFresh after directory error = %v, %v; want false and error", got, err)
+	}
+
+	// The failed lookup invalidates only its own (group, email) decision.
+	if got, err := authorizer.Authorize(ctx, Identity{Email: cachedUser}); err != nil || !got {
+		t.Fatalf("cached Authorize after unrelated failure = %v, %v; want true, nil", got, err)
+	}
+	if got := directory.callCount(group, cachedUser); got != 1 {
+		t.Fatalf("source calls for cached user after unrelated failure = %d, want 1", got)
+	}
+	if got := directory.callCount(group, failedUser); got != 1 {
+		t.Fatalf("source calls for failed user = %d, want 1", got)
 	}
 }
 
@@ -129,7 +167,7 @@ type stagedErrorSource struct {
 	releaseFirst chan struct{}
 }
 
-func (s *stagedErrorSource) ListGroupMemberEmails(_ context.Context, _ string) ([]string, error) {
+func (s *stagedErrorSource) IsGroupMember(_ context.Context, _, _ string) (bool, error) {
 	s.mu.Lock()
 	call := s.calls
 	s.calls++
@@ -137,9 +175,9 @@ func (s *stagedErrorSource) ListGroupMemberEmails(_ context.Context, _ string) (
 	if call == 0 {
 		close(s.firstStarted)
 		<-s.releaseFirst
-		return nil, errors.New("older lookup failed")
+		return false, errors.New("older lookup failed")
 	}
-	return []string{"new@example.org"}, nil
+	return true, nil
 }
 
 func (s *stagedErrorSource) callCount() int {
@@ -167,15 +205,16 @@ func TestGroupAuthorizerOlderFailureDoesNotInvalidateNewerSnapshot(t *testing.T)
 		t.Fatalf("NewGroupAuthorizer: %v", err)
 	}
 	ctx := context.Background()
+	identity := Identity{Email: "new@example.org"}
 
 	oldDone := make(chan error, 1)
 	go func() {
-		_, err := authorizer.AuthorizeFresh(ctx, Identity{Email: "new@example.org"})
+		_, err := authorizer.AuthorizeFresh(ctx, identity)
 		oldDone <- err
 	}()
 	<-source.firstStarted
 
-	if got, err := authorizer.AuthorizeFresh(ctx, Identity{Email: "new@example.org"}); err != nil || !got {
+	if got, err := authorizer.AuthorizeFresh(ctx, identity); err != nil || !got {
 		t.Fatalf("newer AuthorizeFresh = %v, %v; want true, nil", got, err)
 	}
 
@@ -184,8 +223,8 @@ func TestGroupAuthorizerOlderFailureDoesNotInvalidateNewerSnapshot(t *testing.T)
 		t.Fatal("older AuthorizeFresh unexpectedly succeeded")
 	}
 
-	// The older failed lookup must not remove the newer successful snapshot.
-	if got, err := authorizer.Authorize(ctx, Identity{Email: "new@example.org"}); err != nil || !got {
+	// The older failed lookup must not remove the newer successful decision.
+	if got, err := authorizer.Authorize(ctx, identity); err != nil || !got {
 		t.Fatalf("cached check after older failure = %v, %v; want true, nil", got, err)
 	}
 	if got := source.callCount(); got != 2 {

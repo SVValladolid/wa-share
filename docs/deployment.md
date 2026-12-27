@@ -6,8 +6,9 @@
 - Podman with Quadlet support, and cgroup v2.
 - Caddy on the host (or equivalent) for TLS, with a public hostname.
 - Go 1.26+ and Podman as the service user for `make build`.
-- A Google OAuth web client, a Workspace admin account and a service account
-  with domain-wide delegation for group reads.
+- A Google OAuth web client, a dedicated Workspace user with the prebuilt
+  Groups Reader admin role (recommended) and a service account with
+  domain-wide delegation for group membership reads.
 - `loginctl enable-linger "$USER"` if the service must start at boot without an
   interactive login.
 
@@ -83,8 +84,8 @@ install -m 600 /path/to/service-account.json ~/.config/wa-share/google-service-a
 
 Edit `~/.config/wa-share/wa-share.env`. At minimum, set the public URL, OIDC
 client credentials, the Workspace domain, the allowed Google groups, the
-delegated admin subject and the credentials-file path. The public URL must not
-include a path; the callback is derived as
+delegated Workspace user subject and the credentials-file path. The public URL
+must not include a path; the callback is derived as
 `<public-url>/auth/callback`.
 
 The service uses `keep-id:uid=1000,gid=1000`. Both images run as UID 1000, so
@@ -116,7 +117,7 @@ The application reads these variables from the environment:
 | `WA_SHARE_OIDC_SCOPES` | `openid,email,profile` | Comma-separated |
 | `WA_SHARE_OIDC_HOSTED_DOMAIN` | empty | Optional Google `hd` restriction |
 | `WA_SHARE_GOOGLE_GROUPS` | required | Comma-separated allowed Workspace groups |
-| `WA_SHARE_GOOGLE_ADMIN_SUBJECT` | required | Admin impersonated for directory reads |
+| `WA_SHARE_GOOGLE_ADMIN_SUBJECT` | required | Workspace user impersonated for directory reads; prefer a dedicated user with the prebuilt Groups Reader admin role |
 | `WA_SHARE_GOOGLE_CREDENTIALS_FILE` | required | Service-account JSON path inside the gateway |
 | `WA_SHARE_GOOGLE_GROUP_CACHE_TTL` | `1m` | Group cache TTL; range `5s`–`5m` |
 | `WA_SHARE_GOOGLE_RECHECK_INTERVAL` | `1m` | Active-VNC recheck interval; range `5s`–`5m` |
@@ -286,16 +287,23 @@ WebSocket and Secure-cookie path as production.
   `<WA_SHARE_PUBLIC_URL>/auth/callback`, including scheme and port.
 - **The OIDC callback returns 503:** the group lookup failed closed. Check the
   gateway log for the Google API/credential error, domain-wide delegation, the
-  allowed group addresses and the impersonated admin's group-read access.
+  allowed group addresses and the impersonated user's group-read access
+  (recommended: a dedicated user with the prebuilt Groups Reader admin role).
 - **A signed-in user gets Unauthorised:** the identity is not in any allowed
-  group. Confirm direct/nested membership and remember that ordinary requests
-  can use a cached decision until `WA_SHARE_GOOGLE_GROUP_CACHE_TTL` expires.
+  group. Confirm direct or same-domain nested membership (cross-domain nested
+  membership is unsupported and fails closed) and remember that ordinary
+  requests can use a cached decision until
+  `WA_SHARE_GOOGLE_GROUP_CACHE_TTL` expires.
+- **Nested membership from another Workspace domain is denied:**
+  `members.hasMember` rejects cross-domain nested membership and no Cloud
+  Identity fallback is implemented.
 - **A removed member can still load downloads briefly:** the group cache allows
   up to its TTL; active VNC connections are closed by the recheck monitor.
 - **The gateway exits at startup:** look for missing required OIDC/Google
   variables or an unreadable service-account key. The group config is required.
-- **Large-group lookups time out:** the group lookup has a fixed 15-second
-  budget; active VNC sessions fail closed and close when it is exceeded.
+- **Large-group lookups time out:** each membership lookup has a fixed
+  15-second budget; active VNC sessions fail closed and close when it is
+  exceeded.
 - **The release workflow rejects a tag or publishes nothing:** only
   `vMAJOR.MINOR.PATCH` tags are accepted; `scripts/version.sh` and both Quadlet
   pins must match the version. Pre-release tags fail validation, and the
