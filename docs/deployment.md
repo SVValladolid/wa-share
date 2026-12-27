@@ -61,6 +61,12 @@ pre-release suffix fail validation. The workflow uses `GITHUB_TOKEN` with
 in GitHub. It builds with Docker Buildx on GitHub-hosted runners, while local
 `make build` uses rootless Podman.
 
+Both images are published as multi-architecture manifests containing
+`linux/amd64` and `linux/arm64`. On the amd64 GitHub-hosted runners, arm64 is
+built through QEMU emulation. The versioned image reference is the same for both
+architectures; Podman selects the image matching the host when pulling. Local
+`make build` builds only for the host's architecture.
+
 Preflight prevents a build failure in either image from publishing the other.
 A registry push failure during the final two pushes can still leave one image
 published. The existing `v0.2.0` tag predates this workflow; create a new
@@ -69,7 +75,8 @@ SemVer tag to publish release images.
 The committed Quadlets still reference locally built images and use
 `Pull=never`. The release workflow does not modify them. To consume GHCR images,
 update both `Image=` lines and set an appropriate pull policy; the pins must
-still match the release version for the workflow to accept the tag.
+still match the release version for the workflow to accept the tag. If the GHCR
+package is private, authenticate the host with Podman before pulling.
 
 ## Host directories and configuration
 
