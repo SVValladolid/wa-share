@@ -61,11 +61,11 @@ fail-closed rules and document accepted limitations.
 - Fresh authorization is mandatory for WebSocket handshakes and active-bridge
   revalidation (`auth.ServerAuthorizer`). Do not add a cached fallback for those
   paths. Ordinary HTTP requests use the short-lived per-`(group, email)`
-  membership decision cache; keep its TTL, bounds and revocation windows
-  explicit and documented.
+  membership decision cache; keep its TTL, entry bound, pruning/eviction,
+  generation/in-flight cleanup and revocation windows explicit and documented.
 - Keep the Google HTTP, source-lookup, request-check and revalidation-cycle
-  timeouts, plus cache generation fencing. One failed lookup must not become an
-  allow decision.
+  timeouts, plus the bounded decision cache and cache generation fencing. One
+  failed lookup must not become an allow decision.
 - Downloads must stay behind authorization. List and serve through the
   `os.Root`; use `isDownloadableName` so only top-level, visible, complete files
   are served. Reject path separators, hidden names and `.crdownload`; serve

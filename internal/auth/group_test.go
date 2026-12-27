@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -126,6 +127,25 @@ func newTestGroupAuthorizer(t *testing.T, directory *fakeDirectory, groups []str
 		t.Fatalf("NewGroupAuthorizer: %v", err)
 	}
 	return authorizer
+}
+
+func cacheContains(authorizer *GroupAuthorizer, group, email string) bool {
+	authorizer.mu.Lock()
+	defer authorizer.mu.Unlock()
+	_, ok := authorizer.cache[groupEmail{group: group, email: email}]
+	return ok
+}
+
+func cacheEntryCount(authorizer *GroupAuthorizer) int {
+	authorizer.mu.Lock()
+	defer authorizer.mu.Unlock()
+	return len(authorizer.cache)
+}
+
+func lookupStateCount(authorizer *GroupAuthorizer) int {
+	authorizer.mu.Lock()
+	defer authorizer.mu.Unlock()
+	return len(authorizer.lookups)
 }
 
 func TestGroupAuthorizerMembership(t *testing.T) {
@@ -317,6 +337,71 @@ func TestGroupAuthorizerFreshBypassesCache(t *testing.T) {
 	}
 }
 
+func TestGroupAuthorizerCacheIsBoundedAndPrunesExpiredEntries(t *testing.T) {
+	const group = "wa-share-users@example.org"
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	directory := newFakeDirectory(nil)
+	authorizer := newTestGroupAuthorizer(t, directory, []string{group}, time.Minute, func() time.Time {
+		return now
+	})
+	authorizer.maxCacheEntries = 2
+	ctx := context.Background()
+	authorize := func(email string) {
+		t.Helper()
+		got, err := authorizer.Authorize(ctx, Identity{Email: email})
+		if err != nil || got {
+			t.Fatalf("Authorize(%s) = %v, %v; want false, nil", email, got, err)
+		}
+	}
+
+	// An expired entry is pruned when a later decision is stored, even while
+	// the cache is below its capacity.
+	authorize("user1@example.org")
+	if !cacheContains(authorizer, group, "user1@example.org") {
+		t.Fatal("initial decision was not cached")
+	}
+	now = now.Add(time.Minute)
+	authorize("user2@example.org")
+	if cacheContains(authorizer, group, "user1@example.org") {
+		t.Fatal("expired decision was not pruned")
+	}
+	if !cacheContains(authorizer, group, "user2@example.org") {
+		t.Fatal("new decision was not cached")
+	}
+	if got := cacheEntryCount(authorizer); got != 1 {
+		t.Fatalf("cache entries after pruning = %d, want 1", got)
+	}
+
+	// At capacity the decision closest to expiry is evicted.
+	now = now.Add(time.Second)
+	authorize("user3@example.org")
+	now = now.Add(time.Second)
+	authorize("user4@example.org")
+	if cacheContains(authorizer, group, "user2@example.org") {
+		t.Fatal("oldest decision was not evicted at capacity")
+	}
+	for _, email := range []string{"user3@example.org", "user4@example.org"} {
+		if !cacheContains(authorizer, group, email) {
+			t.Fatalf("decision for %s missing after capacity eviction", email)
+		}
+	}
+	if got := cacheEntryCount(authorizer); got != 2 {
+		t.Fatalf("cache entries at capacity = %d, want 2", got)
+	}
+
+	// Sustained inserts never exceed the bound.
+	for i := 0; i < 8; i++ {
+		now = now.Add(time.Second)
+		authorize(fmt.Sprintf("extra-%d@example.org", i))
+		if got := cacheEntryCount(authorizer); got > 2 {
+			t.Fatalf("cache entries after extra insert %d = %d, want at most 2", i, got)
+		}
+	}
+	if got := lookupStateCount(authorizer); got != 0 {
+		t.Fatalf("lookup state entries after completed checks = %d, want 0", got)
+	}
+}
+
 func TestGroupAuthorizerDirectoryErrorFailsClosed(t *testing.T) {
 	const allowed = "wa-share-users@example.org"
 	const user = "person@example.org"
@@ -334,7 +419,7 @@ func TestGroupAuthorizerDirectoryErrorFailsClosed(t *testing.T) {
 		t.Fatalf("initial Authorize = %v, %v; want true, nil", got, err)
 	}
 
-	// A failed refresh must not preserve the previously cached allow.
+	// After the TTL expires, a failed refresh must not leave a cached allow.
 	now = now.Add(time.Minute)
 	directory.setError(errors.New("directory unavailable"))
 	got, err := authorizer.Authorize(ctx, identity)
@@ -352,6 +437,45 @@ func TestGroupAuthorizerDirectoryErrorFailsClosed(t *testing.T) {
 	}
 	if calls := directory.callCount(allowed, user); calls != 3 {
 		t.Fatalf("directory calls = %d, want 3", calls)
+	}
+}
+
+func TestGroupAuthorizerFreshFailureInvalidatesStillValidCachedAllow(t *testing.T) {
+	const allowed = "wa-share-users@example.org"
+	const user = "person@example.org"
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	directory := newFakeDirectory(map[string][]fakeMembership{
+		allowed: {{email: user}},
+	})
+	authorizer := newTestGroupAuthorizer(t, directory, []string{allowed}, time.Minute, func() time.Time {
+		return now
+	})
+	ctx := context.Background()
+	identity := Identity{Email: user}
+
+	if got, err := authorizer.Authorize(ctx, identity); err != nil || !got {
+		t.Fatalf("initial Authorize = %v, %v; want true, nil", got, err)
+	}
+	if got := directory.callCount(allowed, user); got != 1 {
+		t.Fatalf("initial directory calls = %d, want 1", got)
+	}
+
+	// The cached allow is still valid because the TTL has not advanced.
+	directory.setError(errors.New("directory unavailable"))
+	if got, err := authorizer.AuthorizeFresh(ctx, identity); err == nil || got {
+		t.Fatalf("AuthorizeFresh with directory error = %v, %v; want false and error", got, err)
+	}
+	if got := directory.callCount(allowed, user); got != 2 {
+		t.Fatalf("directory calls after failed fresh check = %d, want 2", got)
+	}
+
+	// The failure must remove the still-valid cached allow, so the next
+	// ordinary check consults the source again and fails closed.
+	if got, err := authorizer.Authorize(ctx, identity); err == nil || got {
+		t.Fatalf("Authorize after failed fresh check = %v, %v; want false and error", got, err)
+	}
+	if got := directory.callCount(allowed, user); got != 3 {
+		t.Fatalf("directory calls after cached check = %d, want 3", got)
 	}
 }
 
@@ -577,6 +701,54 @@ func TestGroupAuthorizerFreshBatchContinuesAfterGroupError(t *testing.T) {
 	}
 }
 
+func TestGroupAuthorizerFreshBatchDeduplicatesNormalizedEmails(t *testing.T) {
+	const (
+		groupA = "group-a@example.org"
+		groupB = "group-b@example.org"
+	)
+	directory := newFakeDirectory(map[string][]fakeMembership{
+		groupA: {{email: "a@example.org"}},
+		groupB: {{email: "b@example.org"}},
+	})
+	authorizer := newTestGroupAuthorizer(t, directory, []string{groupA, groupB}, time.Hour, time.Now)
+
+	decisions := authorizer.AuthorizeFreshBatch(context.Background(), []Identity{
+		{Email: "a@example.org"},
+		{Email: " A@Example.org "},
+		{Email: "b@example.org"},
+		{Email: "a@example.org"},
+		{Email: "b@example.org"},
+		{},
+	})
+	if len(decisions) != 6 {
+		t.Fatalf("decisions = %d, want 6", len(decisions))
+	}
+	for i := 0; i < 5; i++ {
+		if !decisions[i].Allowed || decisions[i].Err != nil {
+			t.Fatalf("decision %d = %+v, want allowed", i, decisions[i])
+		}
+	}
+	if decisions[5].Allowed || decisions[5].Err == nil {
+		t.Fatalf("decision for empty identity = %+v, want error", decisions[5])
+	}
+
+	if got := directory.callCount(groupA, "a@example.org"); got != 1 {
+		t.Fatalf("group A calls for a@example.org = %d, want 1", got)
+	}
+	if got := directory.callCount(groupB, "a@example.org"); got != 0 {
+		t.Fatalf("group B calls for a@example.org = %d, want 0", got)
+	}
+	if got := directory.callCount(groupA, "b@example.org"); got != 1 {
+		t.Fatalf("group A calls for b@example.org = %d, want 1", got)
+	}
+	if got := directory.callCount(groupB, "b@example.org"); got != 1 {
+		t.Fatalf("group B calls for b@example.org = %d, want 1", got)
+	}
+	if got := directory.totalCalls(); got != 3 {
+		t.Fatalf("total source calls = %d, want 3 after deduplication", got)
+	}
+}
+
 type stagedDirectory struct {
 	mu           sync.Mutex
 	calls        int
@@ -653,6 +825,9 @@ func TestGroupAuthorizerCacheGenerationRejectsOlderResponse(t *testing.T) {
 	if got := directory.callCount(); got != 2 {
 		t.Fatalf("source calls after cached check = %d, want 2", got)
 	}
+	if got := lookupStateCount(authorizer); got != 0 {
+		t.Fatalf("lookup state entries after concurrent lookups = %d, want 0", got)
+	}
 }
 
 type blockingFirstSource struct {
@@ -702,11 +877,60 @@ func TestGroupAuthorizerBlockingSourceTimesOutAndDoesNotWedge(t *testing.T) {
 	if len(decisions) != 1 || decisions[0].Allowed || decisions[0].Err == nil {
 		t.Fatalf("decision with blocking source = %+v, want fail-closed error", decisions)
 	}
+	if got := lookupStateCount(authorizer); got != 0 {
+		t.Fatalf("lookup state entries after abandoned source call = %d, want 0", got)
+	}
 
 	// A later check must not wait for the abandoned source call.
 	got, err := authorizer.AuthorizeFresh(ctx, Identity{Email: "person@example.org"})
 	if err != nil || !got {
 		t.Fatalf("later AuthorizeFresh = %v, %v; want true, nil", got, err)
 	}
+	if got := lookupStateCount(authorizer); got != 0 {
+		t.Fatalf("lookup state entries after later check = %d, want 0", got)
+	}
 	releaseOnce.Do(func() { close(release) })
+}
+
+func TestGroupAuthorizerRemovesLookupStateWhenNoLookupIsActive(t *testing.T) {
+	const allowed = "wa-share-users@example.org"
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
+
+	directory := &blockingFirstSource{
+		started: make(chan struct{}),
+		release: release,
+	}
+	authorizer, err := NewGroupAuthorizer(directory, GroupAuthorizerConfig{
+		Groups:        []string{allowed},
+		CacheTTL:      time.Hour,
+		SourceTimeout: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewGroupAuthorizer: %v", err)
+	}
+	ctx := context.Background()
+	identity := Identity{Email: "person@example.org"}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := authorizer.AuthorizeFresh(ctx, identity)
+		done <- err
+	}()
+	<-directory.started
+
+	if got := lookupStateCount(authorizer); got != 1 {
+		t.Fatalf("lookup state entries while a lookup is active = %d, want 1", got)
+	}
+	releaseOnce.Do(func() { close(release) })
+	if err := <-done; err != nil {
+		t.Fatalf("AuthorizeFresh returned error: %v", err)
+	}
+	if got := lookupStateCount(authorizer); got != 0 {
+		t.Fatalf("lookup state entries after lookup completion = %d, want 0", got)
+	}
+	if !cacheContains(authorizer, allowed, "person@example.org") {
+		t.Fatal("completed lookup did not populate the cache")
+	}
 }

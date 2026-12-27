@@ -24,9 +24,11 @@ is a domain filter, not group membership.
   domain-wide delegation and a delegated Workspace user.
 - Per-user membership checks through `members.hasMember`, covering direct and
   same-domain nested membership. Cross-domain nested membership is not
-  supported by this endpoint and fails closed.
-- Per-`(group, email)` membership decision caching, cache-generation fencing,
-  timeouts and fail-closed handling.
+  supported by this endpoint; such a lookup fails closed unless another allowed
+  group confirms membership.
+- Per-`(group, email)` membership decision caching bounded to 4096 entries
+  (expired entries pruned, oldest evicted at capacity), cache-generation
+  fencing, timeouts and fail-closed handling.
 - Fresh authorization before every WebSocket upgrade and periodic revalidation
   of active VNC bridges.
 - Single-session VNC lease, forced closure of an active bridge when its session
@@ -54,7 +56,7 @@ missing.
 | `WA_SHARE_GOOGLE_GROUPS` | required | Comma-separated allowed group addresses |
 | `WA_SHARE_GOOGLE_ADMIN_SUBJECT` | required | Workspace user impersonated by the service account; prefer a dedicated user with the prebuilt Groups Reader admin role |
 | `WA_SHARE_GOOGLE_CREDENTIALS_FILE` | required | Service-account JSON path |
-| `WA_SHARE_GOOGLE_GROUP_CACHE_TTL` | `1m` | Group membership cache TTL; allowed range `5s`–`5m` |
+| `WA_SHARE_GOOGLE_GROUP_CACHE_TTL` | `1m` | Per-`(group, email)` decision cache TTL; allowed range `5s`–`5m` |
 | `WA_SHARE_GOOGLE_RECHECK_INTERVAL` | `1m` | Active-VNC revalidation interval; allowed range `5s`–`5m` |
 | `WA_SHARE_SESSION_TTL` | `8h` | In-memory session lifetime |
 
@@ -105,14 +107,19 @@ does not let it modify groups or read unrelated user data.
 ### Membership lookup
 
 The implementation in `internal/googleadmin/directory.go` calls the Admin SDK
-`members.hasMember` endpoint once for each authenticated email and allowed
-group, using the group-read-only scope above. There is no full member-list
-fetch, pagination or page cap.
+`members.hasMember` endpoint for one normalized email and one allowed group,
+using the group-read-only scope above. A valid cached decision for that
+`(group, email)` can satisfy an ordinary request without a call. On a cache
+miss or fresh check, allowed groups are checked in order and the check stops at
+the first group that confirms membership. A fresh batch deduplicates identities
+by normalized email within that batch. There is no full member-list fetch;
+each check is a single per-user lookup.
 
 - The API resolves direct and same-domain nested membership.
 - Cross-domain nested membership is not supported by `members.hasMember`; the
-  API rejects it and the gateway treats that as a failed lookup, which fails
-  closed. No Cloud Identity fallback is implemented.
+  API rejects it and the gateway treats that as a failed lookup. The check
+  fails closed unless another allowed group confirms membership. No Cloud
+  Identity fallback is implemented.
 - Group addresses and identity emails are normalized (trimmed and
   case-insensitive) before the check.
 
@@ -144,16 +151,18 @@ denying a member who is confirmed by another allowed group.
 3. Google redirects back to `/auth/callback`. The gateway exchanges the code,
    verifies the ID token and extracts the identity.
 4. The callback checks group membership through the authorizer. A denied
-   identity gets the **Unauthorised** page; a lookup error fails closed with
-   HTTP 503.
+   identity gets the **Unauthorised** page; an error is returned only when no
+   group confirms membership and at least one lookup failed, which fails closed
+   with HTTP 503.
 5. An authorized identity gets a server-side session and an `HttpOnly` cookie.
 
 The callback, ordinary protected HTTP requests and downloads use the
-short-lived per-`(group, email)` membership decision cache.
-`WA_SHARE_GOOGLE_GROUP_CACHE_TTL` bounds how long a cached decision (allow or
-deny) can be reused for the same group and normalized email. If that decision
-has expired, it is checked through `members.hasMember` again; if that lookup
-fails, the request fails closed.
+short-lived per-`(group, email)` membership decision cache, which is bounded to
+4096 entries. `WA_SHARE_GOOGLE_GROUP_CACHE_TTL` bounds how long a cached
+decision (allow or deny) can be reused for the same group and normalized email.
+If that decision has expired, was evicted at capacity, or is otherwise absent,
+it is checked through `members.hasMember` again; if that lookup fails, the
+request fails closed.
 
 The code requires `auth.ServerAuthorizer`, which includes both
 `AuthorizeFresh` and `AuthorizeFreshBatch`. There is no cached fallback for a
@@ -171,6 +180,10 @@ WebSocket upgrade or active-bridge revalidation.
   by its HTTP timeout.
 - Per-`(group, email)` cache writes are generation-fenced so an older, slower
   refresh cannot overwrite a newer decision.
+- The decision cache holds at most 4096 entries; expired entries are pruned
+  when a decision is stored, and the entry closest to expiry is evicted at
+  capacity. Per-key generation/in-flight state is removed once no lookup for
+  that key is active.
 - A lookup error is never treated as membership. A failed latest refresh
   removes the cached allow or deny for that `(group, email)` without removing
   other cached decisions; an older, abandoned refresh cannot overwrite or
@@ -194,13 +207,19 @@ previous page load's authorization decision.
 At each `WA_SHARE_GOOGLE_RECHECK_INTERVAL`, the gateway performs one batch
 refresh:
 
-1. for every active VNC bridge identity, check every allowed group fresh with
-   `members.hasMember` until one confirms membership;
+1. for every distinct normalized email among active VNC bridge identities,
+   check every allowed group fresh with `members.hasMember` until one confirms
+   membership;
 2. a lookup error for one group does not stop the remaining groups or
    identities;
 3. when no group confirms membership — including a denial or a lookup error
    after all groups are checked — invalidate the session, cancel the bridge,
    close its WebSocket promptly and release the VNC lease.
+
+Lookup volume per cycle is at most distinct active identities × allowed groups,
+stopping at the first confirming group for each identity. The single VNC lease
+allows one active bridge, so there is normally at most one active identity to
+revalidate.
 
 Only bridges with an active VNC connection are polled. Idle sessions are not
 polled; their next HTTP request is checked against the group cache, so an idle
@@ -220,8 +239,8 @@ an accepted limitation; download responses are not force-cancelled mid-stream.
 | No session on WebSocket/API-like request | HTTP 401 |
 | Invalid state, nonce, code or ID token | HTTP 403; no session |
 | Authenticated identity not in an allowed group | `Unauthorised` page; no session on callback |
-| Group lookup error during callback or ordinary request | HTTP 503; fail closed |
-| Group lookup error during active-VNC revalidation | Session invalidated and bridge closed |
+| No group confirms and at least one group lookup fails during callback or ordinary request | HTTP 503; fail closed |
+| No group confirms and at least one group lookup fails during active-VNC revalidation | Session invalidated and bridge closed |
 | Cross-domain nested membership lookup | Treated as a failed group lookup; another confirming group may still grant access, otherwise fail closed |
 | Authorized, VNC lease taken | HTTP 409 before WebSocket upgrade |
 | Group removed while VNC is active | Bridge closed within the recheck interval plus one bounded cycle |
@@ -264,7 +283,8 @@ use Caddy with an internal certificate and an HTTPS public URL; see
 - Logout and persistent session storage are not implemented.
 - Already-started HTTP downloads are not cancelled after revocation.
 - `members.hasMember` resolves only direct and same-domain nested membership;
-  cross-domain nested membership fails closed.
+  cross-domain nested lookups fail closed unless another allowed group confirms
+  membership.
 - The OIDC flow is exercised against a local fake provider, and the Google group
   source through fake directory responses; live Google endpoints, domain-wide
   delegation and a live Admin API were not exercised in this environment.

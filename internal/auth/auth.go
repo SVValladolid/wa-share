@@ -43,9 +43,10 @@ type FreshDecision struct {
 	Err     error
 }
 
-// BatchFreshAuthorizer checks a set of identities against one fresh membership
-// snapshot. The returned slice is aligned with identities. Per-identity errors
-// must be treated as a denial.
+// BatchFreshAuthorizer performs independent fresh membership checks for a set
+// of identities without using cached decisions. Implementations may
+// deduplicate identities by normalized email. The returned slice is aligned
+// with identities. Per-identity errors must be treated as a denial.
 type BatchFreshAuthorizer interface {
 	AuthorizeFreshBatch(ctx context.Context, identities []Identity) []FreshDecision
 }

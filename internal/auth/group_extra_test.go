@@ -230,4 +230,7 @@ func TestGroupAuthorizerOlderFailureDoesNotInvalidateNewerSnapshot(t *testing.T)
 	if got := source.callCount(); got != 2 {
 		t.Fatalf("source calls after cached check = %d, want 2 (cache was re-fetched)", got)
 	}
+	if got := lookupStateCount(authorizer); got != 0 {
+		t.Fatalf("lookup state entries after stale failure = %d, want 0", got)
+	}
 }

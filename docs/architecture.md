@@ -14,7 +14,8 @@ Group authorization is implemented with a Google service account, the
 domain-wide group-read scope and the Admin SDK Directory API. Membership checks
 use `members.hasMember`, which covers direct and same-domain nested membership;
 cross-domain nested membership is not supported by that endpoint and fails
-closed. See [OIDC authentication and authorization](oidc.md).
+closed unless another allowed group confirms membership. See
+[OIDC authentication and authorization](oidc.md).
 
 ## Components
 
@@ -53,8 +54,9 @@ directories are owned by the rootless service user.
 3. Google redirects back to `/auth/callback`. The gateway exchanges the code,
    verifies the ID token and extracts the identity.
 4. The authorizer receives the identity and checks the allowed groups. A denied
-   identity gets the **Unauthorised** page; a lookup error fails closed with
-   HTTP 503.
+   identity gets the **Unauthorised** page; an error is returned only when no
+   group confirms membership and at least one lookup failed, which fails closed
+   with HTTP 503.
 5. Only an authorized identity gets a server-side session and an `HttpOnly`
    session cookie.
 
@@ -77,10 +79,13 @@ only then adds the identity and session ID to the request context. There is no
 path that reaches noVNC or the downloads handler without passing it.
 
 Ordinary HTTP requests use the short-lived per-`(group, email)` membership
-decision cache. The OIDC callback and idle sessions are therefore bounded by
-the cache TTL; active VNC connections are checked separately as described
-below. The configured timeout bounds the Google HTTP client, each source
-lookup, each request decision and each revalidation cycle.
+decision cache, bounded to 4096 entries with expired-entry pruning and
+capacity eviction. A cache miss or fresh check calls `members.hasMember` once
+per allowed group until one confirms membership. The OIDC callback and idle
+sessions are therefore bounded by the cache TTL; active VNC connections are
+checked separately as described below. The configured timeout bounds the
+Google HTTP client, each source lookup, each request decision and each
+revalidation cycle.
 
 ### WebSocket and lease
 
@@ -103,14 +108,17 @@ and remain available to authorized members while it is held. The connection is
 bounded by `WA_SHARE_VNC_MAX_DURATION` (30 minutes by default).
 
 At each `WA_SHARE_GOOGLE_RECHECK_INTERVAL`, the gateway performs fresh
-`members.hasMember` checks for every active VNC bridge identity against every
-allowed group, stopping at the first confirming group. A lookup error for one
-group does not stop the other groups or identities. A denied or unverifiable
-session is invalidated, the bridge is cancelled, the lease is released and the
-active WebSocket is closed. Idle sessions are not polled; they are checked on
-their next request and may use the group cache for up to its TTL. A new
-WebSocket never uses the cache. The active revocation window is up to the
-recheck interval plus one bounded cycle.
+`members.hasMember` checks for every distinct normalized email among active VNC
+bridge identities against every allowed group, stopping at the first confirming
+group; duplicate identities are checked once per batch. A lookup error for one
+group does not stop the other groups or identities. Lookup volume scales with
+distinct active identities × allowed groups, and the single VNC lease normally
+limits revalidation to one active bridge. A denied or unverifiable session is
+invalidated, the bridge is cancelled, the lease is released and the active
+WebSocket is closed. Idle sessions are not polled; they are checked on their
+next request and may use the group cache for up to its TTL. A new WebSocket
+never uses the cache. The active revocation window is up to the recheck
+interval plus one bounded cycle.
 
 The bridge preserves binary WebSocket messages and disables the library's
 default 32 KiB message limit because RFB updates commonly exceed it. After the
@@ -164,8 +172,9 @@ decision.
   a delegated Workspace user (a dedicated user with the prebuilt Groups Reader
   admin role is recommended) and the group-read-only scope. It uses
   `members.hasMember`, which supports only direct and same-domain nested
-  membership; cross-domain nested lookups fail closed. Directory failures fail
-  closed, including invalidating active sessions during revalidation.
+  membership; cross-domain nested lookups fail closed unless another allowed
+  group confirms membership. Directory failures fail closed, including
+  invalidating active sessions during revalidation.
 - The browser is untrusted. The authorization decision is never made in
   JavaScript.
 - Responses set `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`
@@ -199,7 +208,8 @@ acceptance criteria.
 - Persistent sessions, logout and background expiry cleanup.
 - Idle sessions may use cached authorization until the group-cache TTL expires;
   already-started HTTP downloads may finish after revocation.
-- Cross-domain nested group membership is not supported and fails closed.
+- Cross-domain nested group membership is not supported and fails closed unless
+  another allowed group confirms membership.
 - The command startup path and late VNC handshake revocation fences are not
   deterministically covered by tests.
 - Runtime verification of rootless Chromium sandbox settings.

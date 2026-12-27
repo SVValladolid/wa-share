@@ -119,14 +119,16 @@ The application reads these variables from the environment:
 | `WA_SHARE_GOOGLE_GROUPS` | required | Comma-separated allowed Workspace groups |
 | `WA_SHARE_GOOGLE_ADMIN_SUBJECT` | required | Workspace user impersonated for directory reads; prefer a dedicated user with the prebuilt Groups Reader admin role |
 | `WA_SHARE_GOOGLE_CREDENTIALS_FILE` | required | Service-account JSON path inside the gateway |
-| `WA_SHARE_GOOGLE_GROUP_CACHE_TTL` | `1m` | Group cache TTL; range `5s`–`5m` |
+| `WA_SHARE_GOOGLE_GROUP_CACHE_TTL` | `1m` | Per-`(group, email)` decision cache TTL; range `5s`–`5m`; at most 4096 entries |
 | `WA_SHARE_GOOGLE_RECHECK_INTERVAL` | `1m` | Active-VNC recheck interval; range `5s`–`5m` |
 
 The OAuth client secret and the Google service-account key are secrets. Keep
 the environment file and the key at mode `600` and never commit either. Missing
 required configuration prevents startup. The gateway's Google client and each
-source lookup are bounded by a 15-second timeout; group details and revocation
-windows are in [OIDC](oidc.md).
+`(group, email)` membership lookup are bounded by a 15-second timeout. The
+per-`(group, email)` decision cache holds at most 4096 entries; expired entries
+are pruned and the entry closest to expiry is evicted at capacity. Group
+details and revocation windows are in [OIDC](oidc.md).
 
 ## OAuth client
 
@@ -291,18 +293,23 @@ WebSocket and Secure-cookie path as production.
   (recommended: a dedicated user with the prebuilt Groups Reader admin role).
 - **A signed-in user gets Unauthorised:** the identity is not in any allowed
   group. Confirm direct or same-domain nested membership (cross-domain nested
-  membership is unsupported and fails closed) and remember that ordinary
-  requests can use a cached decision until
+  membership is unsupported and fails closed unless another allowed group
+  confirms membership) and remember that ordinary requests can use a cached
+  decision until
   `WA_SHARE_GOOGLE_GROUP_CACHE_TTL` expires.
 - **Nested membership from another Workspace domain is denied:**
   `members.hasMember` rejects cross-domain nested membership and no Cloud
-  Identity fallback is implemented.
+  Identity fallback is implemented; access may still be granted by another
+  allowed group.
 - **A removed member can still load downloads briefly:** the group cache allows
-  up to its TTL; active VNC connections are closed by the recheck monitor.
+  reuse up to its TTL (bounded to 4096 decisions); active VNC connections are
+  closed by the recheck monitor.
 - **The gateway exits at startup:** look for missing required OIDC/Google
   variables or an unreadable service-account key. The group config is required.
-- **Large-group lookups time out:** each membership lookup has a fixed
-  15-second budget; active VNC sessions fail closed and close when it is
+- **Membership lookups time out or fail closed:** each `(group, email)`
+  `members.hasMember` lookup has a fixed 15-second budget. Slow directory
+  latency or checking several allowed groups can exhaust the request or
+  revalidation budget; active VNC sessions fail closed and close when it is
   exceeded.
 - **The release workflow rejects a tag or publishes nothing:** only
   `vMAJOR.MINOR.PATCH` tags are accepted; `scripts/version.sh` and both Quadlet

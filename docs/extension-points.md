@@ -50,18 +50,27 @@ affecting unrelated sessions.
 **Current state:** each `(group, email)` membership lookup has a fixed
 15-second budget and the Google HTTP client has a 15-second timeout. Ordinary
 requests cache each `(group, email)` decision for the group cache TTL; fresh
-checks and revalidation call `members.hasMember` per active identity and
-allowed group, stopping at the first confirming group. There is no full member
-listing, pagination or page cap. A source that ignores context cancellation can
-leave an abandoned goroutine after the lookup timeout; the current Google
-client is independently bounded.
+checks and revalidation call `members.hasMember` per distinct normalized
+identity and allowed group, stopping at the first confirming group. Fresh
+batches deduplicate identities by normalized email. There is no full
+member-list fetch; each check is a single per-user lookup. The decision cache
+holds at most 4096 entries: expired entries are pruned when a decision is
+stored, the entry closest to expiry is evicted at capacity, and per-key
+generation/in-flight state is removed once no lookup for that key is active. A
+source that ignores context cancellation can leave an abandoned goroutine after
+the lookup timeout; the current Google client is independently bounded.
 
 `members.hasMember` resolves direct and same-domain nested membership only.
-Cross-domain nested membership returns an API error and fails closed; no Cloud
-Identity fallback is implemented.
+Cross-domain nested membership returns an API error and fails closed unless
+another allowed group confirms membership; no Cloud Identity fallback is
+implemented.
 
-This can cause fail-closed logouts for very large groups or slow directory
-latency. It is not an authorization bypass.
+Fresh-check and revalidation call volume scales with distinct identities ×
+allowed groups, stopping at the first confirming group per identity. The
+in-memory VNC lease allows only one active bridge, which normally limits
+revalidation to one active identity; ordinary HTTP requests are bounded by the
+decision cache. Slow directory latency or many distinct identities/allowed
+groups can still cause fail-closed denials. It is not an authorization bypass.
 
 **Implement if required:**
 
@@ -73,7 +82,8 @@ latency. It is not an authorization bypass.
 
 **Acceptance:** lookups and revalidation stay predictably bounded; an
 unavailable or non-cooperative source cannot wedge or leak unbounded work;
-failures still deny and cross-domain nested lookups remain fail-closed.
+cache and in-flight state remain bounded, failures still deny and cross-domain
+nested lookups remain fail-closed unless another group confirms membership.
 
 ## 4. Operations and hardening
 
