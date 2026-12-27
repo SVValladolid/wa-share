@@ -33,7 +33,7 @@ deployment, and a Google Workspace OAuth client plus a service account with
 domain-wide delegation for group membership reads.
 
 ```sh
-make build     # bin/wa-share plus locally tagged gateway and kiosk images
+make build     # bin/wa-share plus locally tagged gateway and kiosk images (host architecture)
 make test
 make clean     # binary and this repository's images; never the bind mounts
 ```
@@ -44,8 +44,9 @@ literal tag, so a release build requires that tag and matching unit references.
 
 The release workflow on new `vMAJOR.MINOR.PATCH` tags validates the tag and both
 Quadlet image pins, reruns the Go tests, builds both images in a no-push
-preflight, and publishes them to GHCR. Pre-release tags are rejected. The
-committed Quadlets still use locally built images; see
+preflight, and publishes them to GHCR as multi-architecture manifests for
+`linux/amd64` and `linux/arm64`. Pre-release tags are rejected. The committed
+Quadlets still use locally built images; see
 [Deployment and local development](docs/deployment.md#published-images).
 
 ## Tests and checks
@@ -59,9 +60,10 @@ go vet ./...
 golangci-lint run
 ```
 
-CI builds the Go packages and both container images on every push and pull
-request. The Lint workflow runs golangci-lint, ShellCheck, actionlint and
-Hadolint; see [.golangci.yml](.golangci.yml) and
+CI builds the Go packages and both container images for `linux/amd64` and
+`linux/arm64` on every push and pull request. The Lint workflow runs
+golangci-lint, ShellCheck, actionlint and Hadolint; see
+[.golangci.yml](.golangci.yml) and
 [.github/workflows](.github/workflows).
 
 ## Run

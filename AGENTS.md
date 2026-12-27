@@ -84,11 +84,13 @@ fail-closed rules and document accepted limitations.
   race-safe and do not weaken assertions to raise coverage.
 - Run `gofmt`, `go vet ./...`, `make test`, and `golangci-lint run` for Go
   changes. The lint workflow also runs ShellCheck, actionlint and Hadolint.
-- CI runs Go builds, race tests and both image builds on pushes and pull
-  requests. The release workflow validates the SemVer tag and both Quadlet
-  `Image=` pins, reruns tests, preflights both images, and then publishes GHCR
-  images. Keep GitHub Actions pinned to full commit SHAs with minimal
-  permissions.
+- CI runs Go builds, race tests and both image builds for `linux/amd64` and
+  `linux/arm64` on pushes and pull requests. The release workflow validates the
+  SemVer tag and both Quadlet `Image=` pins, reruns tests, preflights both
+  images, and then publishes GHCR multi-architecture images. Keep the platform
+  list consistent across CI, preflight and publish; arm64 is built through QEMU
+  emulation on GitHub-hosted amd64 runners. Keep GitHub Actions pinned to full
+  commit SHAs with minimal permissions.
 - `make build` builds `bin/wa-share` and the two images. Image tags come from
   `scripts/version.sh`; do not reintroduce a mutable `latest` tag without being
   asked.
