@@ -217,10 +217,13 @@ add `--no-sandbox` unless that security trade-off is accepted explicitly.
 
 ## Language
 
-The kiosk Chromium includes the `chromium-l10n` language packs and launches
-with `--lang=es --accept-lang=es-ES,es`. This selects Chromium's Spanish UI and
-sends `es-ES,es` as the browser's language preferences to websites. WhatsApp
-has its own language setting and may not follow the browser preference.
+The kiosk Chromium includes the `chromium-l10n` language packs and sets
+`LANG=C.UTF-8` with `LANGUAGE=es`. Chromium on Linux selects its UI locale from
+those environment variables, which gives it a Spanish UI. It is launched with
+`--accept-lang=es-ES,es` so websites receive `es-ES,es` as the browser's
+language preference and `navigator.language` is `es-ES`. This does not change a
+content language that WhatsApp has already saved in the persistent profile;
+change that in WhatsApp's own settings.
 
 The noVNC interface follows the client browser's preferred languages; it has no
 server-side locale setting. The vendored noVNC includes Spanish as `es`, so
