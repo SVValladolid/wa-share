@@ -1,6 +1,8 @@
 #!/bin/bash
 set -u
 export DISPLAY=:1 HOME=/home/kiosk
+# Chromium on Linux resolves its UI locale from these variables, not --lang.
+export LANG=C.UTF-8 LANGUAGE=es
 PROFILE=$HOME/profile
 
 # No VNC password: only reachable through the pod's loopback
@@ -19,6 +21,7 @@ while [ "$stopping" = 0 ]; do
   # Stale locks from a previous container would block the profile
   rm -f "$PROFILE"/Singleton*
   chromium --user-data-dir="$PROFILE" --password-store=basic \
+    --accept-lang=es-ES,es \
     --no-first-run --noerrdialogs --disable-session-crashed-bubble \
     --disable-gpu --load-extension=/opt/tabguard --kiosk --app=https://web.whatsapp.com &
   chrome=$!
