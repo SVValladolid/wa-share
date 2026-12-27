@@ -19,6 +19,7 @@ while [ "$stopping" = 0 ]; do
   # Stale locks from a previous container would block the profile
   rm -f "$PROFILE"/Singleton*
   chromium --user-data-dir="$PROFILE" --password-store=basic \
+    --lang=es --accept-lang=es-ES,es \
     --no-first-run --noerrdialogs --disable-session-crashed-bubble \
     --disable-gpu --load-extension=/opt/tabguard --kiosk --app=https://web.whatsapp.com &
   chrome=$!

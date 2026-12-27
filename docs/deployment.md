@@ -215,6 +215,17 @@ Rootless Chromium may need sandbox-related adjustment depending on the host's
 user-namespace and seccomp policy. Diagnose that with the container logs. Do not
 add `--no-sandbox` unless that security trade-off is accepted explicitly.
 
+## Language
+
+The kiosk Chromium includes the `chromium-l10n` language packs and launches
+with `--lang=es --accept-lang=es-ES,es`. This selects Chromium's Spanish UI and
+sends `es-ES,es` as the browser's language preferences to websites. WhatsApp
+has its own language setting and may not follow the browser preference.
+
+The noVNC interface follows the client browser's preferred languages; it has no
+server-side locale setting. The vendored noVNC includes Spanish as `es`, so
+setting the browser's preferred language to Spanish (Spain) selects it.
+
 ## Local development
 
 ### Easiest: loopback HTTP
