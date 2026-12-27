@@ -47,25 +47,43 @@ affecting unrelated sessions.
 
 ## 3. Google group lookup tuning and cancellation contract
 
-**Current state:** each source lookup has a fixed 15-second budget, the Google
-HTTP client has a 15-second timeout, and each group listing is capped at 1000
-pages. The source is queried once per allowed group per fresh check/batch. A
+**Current state:** each `(group, email)` membership lookup has a fixed
+15-second budget and the Google HTTP client has a 15-second timeout. Ordinary
+requests cache each `(group, email)` decision for the group cache TTL; fresh
+checks and revalidation call `members.hasMember` per distinct normalized
+identity and allowed group, stopping at the first confirming group. Fresh
+batches deduplicate identities by normalized email. There is no full
+member-list fetch; each check is a single per-user lookup. The decision cache
+holds at most 4096 entries: expired entries are pruned when a decision is
+stored, the entry closest to expiry is evicted at capacity, and per-key
+generation/in-flight state is removed once no lookup for that key is active. A
 source that ignores context cancellation can leave an abandoned goroutine after
 the lookup timeout; the current Google client is independently bounded.
 
-This can cause fail-closed logouts for very large groups or slow directory
-latency. It is not an authorization bypass.
+`members.hasMember` resolves direct and same-domain nested membership only.
+Cross-domain nested membership returns an API error and fails closed unless
+another allowed group confirms membership; no Cloud Identity fallback is
+implemented.
+
+Fresh-check and revalidation call volume scales with distinct identities ×
+allowed groups, stopping at the first confirming group per identity. The
+in-memory VNC lease allows only one active bridge, which normally limits
+revalidation to one active identity; ordinary HTTP requests are bounded by the
+decision cache. Slow directory latency or many distinct identities/allowed
+groups can still cause fail-closed denials. It is not an authorization bypass.
 
 **Implement if required:**
 
-- Expose a tunable lookup/page budget (or budget per page plus a total cycle
-  budget).
+- Expose a tunable per-lookup budget (or a total revalidation-cycle budget).
 - Make context cancellation an enforced source contract, or bound/concurrency-
   limit abandoned calls.
-- Consider a lower-data group-ancestry lookup for very large groups.
+- Decide explicitly whether a Cloud Identity fallback for cross-domain nested
+  groups is needed; do not add it silently or widen access.
 
-**Acceptance:** large groups can be queried predictably; an unavailable or
-non-cooperative source cannot wedge or leak unbounded work; failures still deny.
+**Acceptance:** lookups and revalidation stay predictably bounded; an
+unavailable or non-cooperative source cannot wedge or leak unbounded work;
+cache and in-flight state remain bounded, failures still deny and cross-domain
+nested lookups remain fail-closed unless another group confirms membership.
 
 ## 4. Operations and hardening
 

@@ -13,22 +13,24 @@ authorized users while the lease is held.
 ## Status
 
 Direct Google Workspace OIDC authentication and group authorization are
-implemented, including nested groups. Group membership is cached, new WebSocket
-connections get a fresh authorization check, and active VNC sessions are
-periodically revalidated and closed when authorization is lost. The Go suite
-includes hermetic tests for OIDC, sessions, authorization, server routes,
-leases and VNC; CI runs Go builds, race tests and image builds, and the lint
-workflow enforces static and style checks. Session persistence/logout,
-cancellation of already-started downloads, runtime verification of the
-Google/container integrations and the first tag-driven GHCR release
-remain open. See
+implemented, including direct and same-domain nested groups; cross-domain
+nested membership is unsupported and fails closed unless another allowed group
+confirms membership. Group membership decisions are cached in a bounded
+per-`(group, email)` cache, new WebSocket connections get a fresh authorization
+check, and active VNC sessions are periodically revalidated and closed when
+authorization is lost. The Go suite includes hermetic tests for OIDC, sessions,
+authorization, server routes, leases and VNC; CI runs Go builds, race tests and
+image builds, and the lint workflow enforces static and style checks. Session
+persistence/logout, cancellation of already-started downloads, runtime
+verification of the Google/container integrations and the first tag-driven GHCR
+release remain open. See
 [docs/extension-points.md](docs/extension-points.md).
 
 ## Build
 
 Requirements: Go 1.26+, rootless Podman for images, Podman Quadlet/systemd for
 deployment, and a Google Workspace OAuth client plus a service account with
-domain-wide delegation for group reads.
+domain-wide delegation for group membership reads.
 
 ```sh
 make build     # bin/wa-share plus locally tagged gateway and kiosk images

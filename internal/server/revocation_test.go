@@ -37,7 +37,7 @@ type fakeGroupDirectory struct {
 	blockRelease chan struct{}
 }
 
-func (f *fakeGroupDirectory) ListGroupMemberEmails(_ context.Context, group string) ([]string, error) {
+func (f *fakeGroupDirectory) IsGroupMember(_ context.Context, group, email string) (bool, error) {
 	f.mu.Lock()
 	f.calls++
 	block := f.blockNext
@@ -59,7 +59,15 @@ func (f *fakeGroupDirectory) ListGroupMemberEmails(_ context.Context, group stri
 		// Intentionally ignore the context to model a hung directory/token call.
 		<-release
 	}
-	return members, err
+	if err != nil {
+		return false, err
+	}
+	for _, member := range members {
+		if strings.EqualFold(strings.TrimSpace(member), strings.TrimSpace(email)) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (f *fakeGroupDirectory) setMembers(group string, members []string) {

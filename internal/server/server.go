@@ -223,10 +223,10 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 }
 
 // MonitorSessions revalidates sessions with active VNC bridges at
-// RecheckInterval until ctx is canceled. Each cycle refreshes every allowed
-// group once and evaluates all active identities against that fresh snapshot.
-// A denied, expired or unverifiable session is invalidated and its active VNC
-// connections are closed.
+// RecheckInterval until ctx is canceled. Each cycle performs fresh membership
+// checks for every active identity and allowed group until a group confirms
+// membership. A denied, expired or unverifiable session is invalidated and its
+// active VNC connections are closed.
 //
 // Idle sessions are not checked here; they are checked on their next request,
 // which may use the group cache for at most its TTL. The active revocation
