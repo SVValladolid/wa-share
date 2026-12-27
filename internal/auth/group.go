@@ -198,8 +198,8 @@ func (a *GroupAuthorizer) authorizeEmail(ctx context.Context, email string, fres
 func (a *GroupAuthorizer) isMember(ctx context.Context, group, email string, fresh bool) (bool, error) {
 	key := groupEmail{group: group, email: email}
 	if !fresh {
-		now := a.now()
 		a.mu.Lock()
+		now := a.now()
 		entry, ok := a.cache[key]
 		if ok && !now.Before(entry.expires) {
 			delete(a.cache, key)

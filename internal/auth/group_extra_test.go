@@ -186,7 +186,7 @@ func (s *stagedErrorSource) callCount() int {
 	return s.calls
 }
 
-func TestGroupAuthorizerOlderFailureDoesNotInvalidateNewerSnapshot(t *testing.T) {
+func TestGroupAuthorizerOlderFailureDoesNotInvalidateNewerDecision(t *testing.T) {
 	const allowed = "team@example.org"
 	release := make(chan struct{})
 	var releaseOnce sync.Once

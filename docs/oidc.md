@@ -162,7 +162,7 @@ short-lived per-`(group, email)` membership decision cache, which is bounded to
 decision (allow or deny) can be reused for the same group and normalized email.
 If that decision has expired, was evicted at capacity, or is otherwise absent,
 it is checked through `members.hasMember` again; if that lookup fails, the
-request fails closed.
+request fails closed unless another allowed group confirms membership.
 
 The code requires `auth.ServerAuthorizer`, which includes both
 `AuthorizeFresh` and `AuthorizeFreshBatch`. There is no cached fallback for a

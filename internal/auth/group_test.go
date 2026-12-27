@@ -430,8 +430,8 @@ func TestGroupAuthorizerDirectoryErrorFailsClosed(t *testing.T) {
 		t.Fatal("Authorize with directory error granted access")
 	}
 
-	// The failed lookup left no cached allow, so a request before the TTL
-	// would have expired still asks the directory and fails closed.
+	// The failed lookup left no cached allow, so the next request still asks
+	// the directory and fails closed.
 	if got, err := authorizer.Authorize(ctx, identity); err == nil || got {
 		t.Fatalf("second Authorize with directory error = %v, %v; want false and error", got, err)
 	}
