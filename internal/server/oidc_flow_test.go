@@ -315,7 +315,7 @@ func TestCallbackDeniedRendersUnauthorizedPage(t *testing.T) {
 	if response.StatusCode != http.StatusForbidden {
 		t.Fatalf("denied callback = %d, want 403 (body: %s)", response.StatusCode, body)
 	}
-	if !strings.Contains(body, "Unauthorised") || !strings.Contains(body, testUserEmail) {
+	if !strings.Contains(body, "No autorizado") || !strings.Contains(body, testUserEmail) {
 		t.Fatalf("denied callback body does not identify the unauthorized user:\n%s", body)
 	}
 	if got := response.Header.Get("Cache-Control"); got != "no-store" {
