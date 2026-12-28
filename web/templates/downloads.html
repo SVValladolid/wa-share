@@ -22,7 +22,7 @@
   <ul>
   {{range .Files}}
     <li><a href="{{.Href}}">{{.Name}}</a>
-        <span class="meta">({{.Size}} bytes, {{.Modified.Format "02/01 15:04"}})</span></li>
+        <span class="meta">({{humanizeBytes .Size}}, {{.Modified.Format "02/01 15:04"}})</span></li>
   {{else}}
     <li>Aún no hay descargas.</li>
   {{end}}
