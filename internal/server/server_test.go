@@ -364,7 +364,7 @@ func TestRequireAuthorized(t *testing.T) {
 			accept:           "text/html",
 			allowed:          false,
 			wantStatus:       http.StatusForbidden,
-			wantBody:         "not a member of an authorised group",
+			wantBody:         "no tiene autorizado el acceso",
 			wantCalled:       false,
 			wantSessionValid: false,
 		},
@@ -468,7 +468,7 @@ func TestIndexViewerStates(t *testing.T) {
 		t.Fatalf("idle GET / did not embed noVNC:\n%s", body)
 	}
 
-	other, ok := env.leases.TryAcquire(lease.Holder{Name: "Other User", Email: "other@example.org"})
+	other, ok := env.leases.TryAcquire(lease.Holder{Name: "Otro Usuario", Email: "otro@example.org"})
 	if !ok {
 		t.Fatal("could not acquire the lease for the other holder")
 	}
@@ -476,7 +476,7 @@ func TestIndexViewerStates(t *testing.T) {
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("busy GET / = %d, want 200", response.StatusCode)
 	}
-	if !strings.Contains(body, "Other User is currently working.") {
+	if !strings.Contains(body, "Otro Usuario tiene la sesión abierta actualmente.") {
 		t.Fatalf("busy GET / did not name the holder:\n%s", body)
 	}
 	if strings.Contains(body, `<iframe src="/novnc/vnc.html"`) {
@@ -493,7 +493,7 @@ func TestIndexViewerStates(t *testing.T) {
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("own-session GET / = %d, want 200", response.StatusCode)
 	}
-	if !strings.Contains(body, "You are currently working in the shared session.") {
+	if !strings.Contains(body, "Ya tienes una sesión abierta actualmente.") {
 		t.Fatalf("own-session GET / did not explain exclusivity:\n%s", body)
 	}
 }
@@ -516,7 +516,7 @@ func TestRenderTemplateErrorReturnsInternalError(t *testing.T) {
 	env := newTestEnvWithDependencies(t, service, authorizer, time.Minute)
 
 	recorder := httptest.NewRecorder()
-	env.app.render(recorder, httptest.NewRequest(http.MethodGet, "/", nil), http.StatusOK, "viewer.html", struct{}{})
+	env.app.render(recorder, http.StatusOK, "viewer.html", struct{}{})
 	if recorder.Code != http.StatusInternalServerError {
 		t.Fatalf("render with incompatible data = %d, want 500", recorder.Code)
 	}

@@ -5,6 +5,7 @@ go 1.26.0
 require (
 	github.com/coder/websocket v1.8.17
 	github.com/coreos/go-oidc/v3 v3.22.0
+	github.com/dustin/go-humanize v1.1.0
 	golang.org/x/oauth2 v0.38.0
 	google.golang.org/api v0.319.0
 )

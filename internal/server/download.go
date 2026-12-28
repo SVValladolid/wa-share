@@ -13,7 +13,7 @@ import (
 
 type File struct {
 	Name, Href string
-	Size       int64
+	Size       uint64
 	Modified   time.Time
 }
 
@@ -47,13 +47,17 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 		if err != nil || !info.Mode().IsRegular() || !isDownloadableName(n) {
 			continue
 		}
-		files = append(files, File{n, "/downloads/" + url.PathEscape(n),
-			info.Size(), info.ModTime()})
+
+		var size uint64 = 0
+		if info.Size() > 0 {
+			size = uint64(info.Size())
+		}
+		files = append(files, File{n, "/downloads/" + url.PathEscape(n), size, info.ModTime()})
 	}
 	slices.SortFunc(files, func(a, b File) int {
 		return b.Modified.Compare(a.Modified) // newest first
 	})
-	s.render(w, r, http.StatusOK, "downloads.html", downloadsData{Files: files})
+	s.render(w, http.StatusOK, "downloads.html", downloadsData{Files: files})
 }
 
 func (s *Server) download(w http.ResponseWriter, r *http.Request) {

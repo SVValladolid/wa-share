@@ -82,7 +82,7 @@ func TestListDownloads(t *testing.T) {
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("empty GET /downloads = %d, want 200", response.StatusCode)
 	}
-	if !strings.Contains(body, "No files yet.") {
+	if !strings.Contains(body, "Aún no hay descargas.") {
 		t.Fatalf("empty downloads page missing empty state:\n%s", body)
 	}
 

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Downloads</title>
+<title>Descargas</title>
 <style>
   :root { color-scheme: dark; }
   body { margin: 0; padding: 32px; background: #17191c; color: #eef1f5; font: 15px system-ui, sans-serif; }
@@ -17,14 +17,14 @@
 </head>
 <body>
 <main>
-  <h1>Downloads</h1>
-  <p><a href="/">Back to the shared session</a></p>
+  <h1>Descargas</h1>
+  <p><a href="/">Volver al WhatsApp compartido</a></p>
   <ul>
   {{range .Files}}
     <li><a href="{{.Href}}">{{.Name}}</a>
-        <span class="meta">({{.Size}} bytes, {{.Modified.Format "02/01 15:04"}})</span></li>
+        <span class="meta">({{humanizeBytes .Size}}, {{.Modified.Format "02/01 15:04"}})</span></li>
   {{else}}
-    <li>No files yet.</li>
+    <li>Aún no hay descargas.</li>
   {{end}}
   </ul>
 </main>

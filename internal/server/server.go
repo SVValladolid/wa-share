@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dustin/go-humanize"
+
 	"github.com/SVValladolid/wa-share/internal/auth"
 	"github.com/SVValladolid/wa-share/internal/lease"
 	"github.com/SVValladolid/wa-share/internal/vnc"
@@ -74,7 +76,7 @@ func New(deps Dependencies) (*Server, error) {
 		revalidateTimeout = maxRevalidationTimeout
 	}
 
-	templates, err := template.ParseFS(web.FS, "templates/*.html")
+	templates, err := template.New("").Funcs(template.FuncMap{"humanizeBytes": humanize.IBytes}).ParseFS(web.FS, "templates/*.html")
 	if err != nil {
 		return nil, err
 	}
@@ -134,7 +136,7 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !authorized {
-		s.render(w, r, http.StatusForbidden, "unauthorized.html", unauthorizedData{Email: identity.Email})
+		s.render(w, http.StatusForbidden, "unauthorized.html", unauthorizedData{Email: identity.Email})
 		return
 	}
 
@@ -163,7 +165,7 @@ func (s *Server) requireAuthorized(next http.Handler) http.Handler {
 		if !authorized {
 			s.revokeSession(sessionID, session.Identity, "authorization denied")
 			if wantsHTML(r) {
-				s.render(w, r, http.StatusForbidden, "unauthorized.html", unauthorizedData{Email: session.Identity.Email})
+				s.render(w, http.StatusForbidden, "unauthorized.html", unauthorizedData{Email: session.Identity.Email})
 				return
 			}
 			http.Error(w, "forbidden", http.StatusForbidden)
@@ -190,7 +192,7 @@ func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 		data.Mine = current.Holder.Email == identity.Email
 	}
 
-	s.render(w, r, http.StatusOK, "viewer.html", data)
+	s.render(w, http.StatusOK, "viewer.html", data)
 }
 
 func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
@@ -335,7 +337,7 @@ func (s *Server) authorizeFresh(ctx context.Context, identity auth.Identity) (bo
 	return s.authorizer.AuthorizeFresh(checkCtx, identity)
 }
 
-func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name string, data any) {
+func (s *Server) render(w http.ResponseWriter, status int, name string, data any) {
 	var body bytes.Buffer
 	if err := s.templates.ExecuteTemplate(&body, name, data); err != nil {
 		log.Printf("render %s: %v", name, err)

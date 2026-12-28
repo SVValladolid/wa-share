@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/dustin/go-humanize"
 )
 
 func TestEmbeddedTemplatesParseAndRender(t *testing.T) {
@@ -25,7 +27,7 @@ func TestEmbeddedTemplatesParseAndRender(t *testing.T) {
 		t.Fatalf("embedded templates = %v, want %v", templates, wantFiles)
 	}
 
-	parsed, err := template.ParseFS(FS, "templates/*.html")
+	parsed, err := template.New("").Funcs(template.FuncMap{"humanizeBytes": humanize.IBytes}).ParseFS(FS, "templates/*.html")
 	if err != nil {
 		t.Fatalf("parse embedded templates: %v", err)
 	}
@@ -41,7 +43,7 @@ func TestEmbeddedTemplatesParseAndRender(t *testing.T) {
 	}
 	type fileData struct {
 		Name, Href string
-		Size       int64
+		Size       uint64
 		Modified   time.Time
 	}
 	type downloadsData struct {
@@ -58,24 +60,24 @@ func TestEmbeddedTemplatesParseAndRender(t *testing.T) {
 			name:     "available session embeds noVNC",
 			data:     viewerData{DownloadsURL: "/downloads"},
 			contains: []string{`<iframe src="/novnc/vnc.html"`, `href="/downloads"`},
-			absent:   []string{"is currently working", "You are currently working"},
+			absent:   []string{"tiene la sesión abierta actualmente", "Ya tienes una sesión abierta actualmente"},
 		},
 		{
 			name:     "busy session names the holder",
-			data:     viewerData{Busy: true, Holder: "Other Person", DownloadsURL: "/downloads"},
-			contains: []string{"Other Person is currently working.", `href="/downloads"`},
+			data:     viewerData{Busy: true, Holder: "Otra Persona", DownloadsURL: "/downloads"},
+			contains: []string{"Otra Persona tiene la sesión abierta actualmente", `href="/downloads"`},
 			absent:   []string{`<iframe src="/novnc/vnc.html"`},
 		},
 		{
 			name:     "own session explains exclusivity",
 			data:     viewerData{Busy: true, Mine: true, Holder: "Test User", DownloadsURL: "/downloads"},
-			contains: []string{"You are currently working in the shared session."},
+			contains: []string{"Ya tienes una sesión abierta actualmente."},
 			absent:   []string{`<iframe src="/novnc/vnc.html"`},
 		},
 		{
 			name:     "holder name is escaped",
 			data:     viewerData{Busy: true, Holder: `<script>alert(1)</script>`, DownloadsURL: "/downloads"},
-			contains: []string{`&lt;script&gt;alert(1)&lt;/script&gt; is currently working.`},
+			contains: []string{`&lt;script&gt;alert(1)&lt;/script&gt; tiene la sesión abierta actualmente.`},
 			absent:   []string{`<script>alert(1)</script>`},
 		},
 	}
@@ -103,24 +105,24 @@ func TestEmbeddedTemplatesParseAndRender(t *testing.T) {
 	if err := parsed.ExecuteTemplate(&unauthorized, "unauthorized.html", unauthorizedData{Email: "person@example.org"}); err != nil {
 		t.Fatalf("execute unauthorized.html: %v", err)
 	}
-	if !strings.Contains(unauthorized.String(), "You are signed in as <strong>person@example.org</strong>") {
+	if !strings.Contains(unauthorized.String(), "Has iniciado sesión como <strong>person@example.org</strong>") {
 		t.Fatalf("unauthorized.html does not include the signed-in email:\n%s", unauthorized.String())
 	}
-	if !strings.Contains(unauthorized.String(), "not a member of an authorised group") {
+	if !strings.Contains(unauthorized.String(), "esta cuenta no tiene autorizado el acceso al WhatsApp compartido") {
 		t.Fatalf("unauthorized.html does not explain the denial:\n%s", unauthorized.String())
 	}
 
 	modified := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	var downloads bytes.Buffer
 	if err := parsed.ExecuteTemplate(&downloads, "downloads.html", downloadsData{
-		Files: []fileData{{Name: "report.txt", Href: "/downloads/report.txt", Size: 42, Modified: modified}},
+		Files: []fileData{{Name: "report.txt", Href: "/downloads/report.txt", Size: 313542, Modified: modified}},
 	}); err != nil {
 		t.Fatalf("execute downloads.html: %v", err)
 	}
 	if !strings.Contains(downloads.String(), `<a href="/downloads/report.txt">report.txt</a>`) {
 		t.Fatalf("downloads.html does not link the file:\n%s", downloads.String())
 	}
-	if !strings.Contains(downloads.String(), "(42 bytes, 02/01 03:04)") {
+	if !strings.Contains(downloads.String(), "(306 KiB, 02/01 03:04)") {
 		t.Fatalf("downloads.html does not show size and modification time:\n%s", downloads.String())
 	}
 
@@ -128,7 +130,7 @@ func TestEmbeddedTemplatesParseAndRender(t *testing.T) {
 	if err := parsed.ExecuteTemplate(&emptyDownloads, "downloads.html", downloadsData{}); err != nil {
 		t.Fatalf("execute empty downloads.html: %v", err)
 	}
-	if !strings.Contains(emptyDownloads.String(), "No files yet.") {
+	if !strings.Contains(emptyDownloads.String(), "Aún no hay descargas.") {
 		t.Fatalf("downloads.html empty state missing:\n%s", emptyDownloads.String())
 	}
 }
