@@ -67,6 +67,15 @@ built through QEMU emulation. The versioned image reference is the same for both
 architectures; Podman selects the image matching the host when pulling. Local
 `make build` builds only for the host's architecture.
 
+CI, release preflight and release publish pin the privileged QEMU binfmt helper
+image to
+`docker.io/tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0`.
+To refresh the pin, resolve the current digest with
+`skopeo inspect --format '{{.Digest}}' docker://docker.io/tonistiigi/binfmt:latest`,
+replace it in all three `Set up QEMU` steps and in this note, then confirm both
+architectures still build. Refresh only for a deliberate QEMU upgrade, not to
+follow the mutable `latest` tag.
+
 Preflight prevents a build failure in either image from publishing the other.
 A registry push failure during the final two pushes can still leave one image
 published. The existing `v0.2.0` tag predates this workflow; create a new

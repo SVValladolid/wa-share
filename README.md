@@ -61,9 +61,10 @@ golangci-lint run
 ```
 
 CI builds the Go packages and both container images for `linux/amd64` and
-`linux/arm64` on every push and pull request. The Lint workflow runs
-golangci-lint, ShellCheck, actionlint and Hadolint; see
-[.golangci.yml](.golangci.yml) and
+`linux/arm64` on pull requests and pushes to `main`; `v*` tag pushes are
+covered by the release workflow. The Lint workflow runs golangci-lint,
+ShellCheck, actionlint and Hadolint on pull requests, pushes to `main` and `v*`
+tags; see [.golangci.yml](.golangci.yml) and
 [.github/workflows](.github/workflows).
 
 ## Run
