@@ -516,7 +516,7 @@ func TestRenderTemplateErrorReturnsInternalError(t *testing.T) {
 	env := newTestEnvWithDependencies(t, service, authorizer, time.Minute)
 
 	recorder := httptest.NewRecorder()
-	env.app.render(recorder, httptest.NewRequest(http.MethodGet, "/", nil), http.StatusOK, "viewer.html", struct{}{})
+	env.app.render(recorder, http.StatusOK, "viewer.html", struct{}{})
 	if recorder.Code != http.StatusInternalServerError {
 		t.Fatalf("render with incompatible data = %d, want 500", recorder.Code)
 	}
