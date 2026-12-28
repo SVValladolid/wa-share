@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Shared WhatsApp</title>
+<title>WhatsApp compartido</title>
 <style>
   :root { color-scheme: dark; }
   html, body { height: 100%; margin: 0; }
@@ -20,25 +20,25 @@
 </head>
 <body>
 <header>
-  <span>Shared WhatsApp</span>
+  <span>WhatsApp compartido</span>
   <span class="spacer"></span>
-  <a href="{{.DownloadsURL}}">Downloads</a>
+  <a href="{{.DownloadsURL}}">Descargas</a>
 </header>
 {{if .Busy}}
 <main class="status">
   {{if .Mine}}
-  <h1>You are currently working in the shared session.</h1>
-  <p>Only one person can use the WhatsApp session at a time.</p>
+  <h1>Ya tienes una sesión abierta actualmente.</h1>
+  <p>Sólo se puede tener abierta una sesión a la vez.</p>
   {{else}}
-  <h1>{{.Holder}} is currently working.</h1>
-  <p>Only one person can use the WhatsApp session at a time.</p>
+  <h1>{{.Holder}} tiene la sesión abierta actualmente.</h1>
+  <p>Sólo una persona puede tener abierta la sesión de WhatsApp a la vez.</p>
   {{end}}
-  <p><a href="/">Refresh</a> once the current session has finished.</p>
-  <p><a href="{{.DownloadsURL}}">Open downloads</a></p>
+  <p><a href="/">Actualiza</a> cuando haya terminado la sesión actual.</p>
+  <p><a href="{{.DownloadsURL}}">Abrir descargas</a></p>
 </main>
 {{else}}
 <iframe src="/novnc/vnc.html"
-  title="Shared WhatsApp session"
+  title="Sesión de WhatsApp compartida"
   allow="clipboard-read; clipboard-write; fullscreen"
   allowfullscreen></iframe>
 {{end}}
