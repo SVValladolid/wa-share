@@ -3,7 +3,7 @@ Description=WhatsApp Chromium and VNC kiosk
 
 [Container]
 ContainerName=wa-share-kiosk
-Image=localhost/wa-share-kiosk:0.2.0
+Image=localhost/wa-share-kiosk:0.3.0
 Pod=wa-share.pod
 Volume=%h/wa-share/chromium-profile:/home/kiosk/profile:Z
 Volume=%h/wa-share/downloads:/home/kiosk/downloads:z

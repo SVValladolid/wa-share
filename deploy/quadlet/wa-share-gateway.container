@@ -3,7 +3,7 @@ Description=WhatsApp shared session web gateway
 
 [Container]
 ContainerName=wa-share-gateway
-Image=localhost/wa-share-gateway:0.2.0
+Image=localhost/wa-share-gateway:0.3.0
 Pod=wa-share.pod
 EnvironmentFile=%h/.config/wa-share/wa-share.env
 Volume=%h/wa-share/downloads:/data/downloads:ro,z
